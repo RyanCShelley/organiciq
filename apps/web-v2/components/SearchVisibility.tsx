@@ -100,6 +100,8 @@ function WeeklyOverviewChart({
   hasGsc: boolean;
   onMetricChange: (m: ChartMetric) => void;
 }) {
+  const [selectedUpdateId, setSelectedUpdateId] = useState<string | null>(null);
+
   const W = 720;
   const H = 220;
   const PAD_L = 36;
@@ -165,15 +167,52 @@ function WeeklyOverviewChart({
     return PAD_L + ratio * plotW;
   };
 
+  const placedIconXs: number[] = [];
   const updateBands = updates
     .map((u) => {
       if (!weeks.length) return null;
       const x1 = xForDate(u.begin);
       const x2 = u.end ? xForDate(u.end) : x1 + 14;
       const w = Math.max(10, x2 - x1);
-      return { id: u.id, title: u.title, x: x1, w, tx: Math.min(W - 90, x1 + 4) };
+      let ix = Math.min(W - PAD_R - 11, Math.max(PAD_L + 11, x1 + w / 2));
+      while (placedIconXs.some((px) => Math.abs(px - ix) < 22)) {
+        if (ix + 22 <= W - PAD_R - 11) {
+          ix += 22;
+        } else {
+          ix -= 22;
+          break;
+        }
+      }
+      placedIconXs.push(ix);
+      return {
+        id: u.id,
+        title: u.title,
+        begin: u.begin,
+        end: u.end,
+        summary: u.summary,
+        url: u.url,
+        x: x1,
+        w,
+        ix,
+      };
     })
-    .filter((b): b is { id: string; title: string; x: number; w: number; tx: number } => b !== null);
+    .filter(
+      (
+        b,
+      ): b is {
+        id: string;
+        title: string;
+        begin: string;
+        end: string | null;
+        summary: string | null;
+        url: string | null;
+        x: number;
+        w: number;
+        ix: number;
+      } => b !== null,
+    );
+
+  const selectedUpdate = updateBands.find((b) => b.id === selectedUpdateId) ?? null;
 
   const visMarkers = annotations
     .filter((a) => weeks.length > 0 && a.date >= weeks[0])
@@ -207,14 +246,23 @@ function WeeklyOverviewChart({
       </div>
 
       <svg width="100%" viewBox={`0 0 ${W} ${H}`} className="block overflow-visible">
-        {updateBands.map((b) => (
-          <g key={b.id}>
-            <rect x={b.x} y={PAD_T - 4} width={b.w} height={plotH + 8} fill="oklch(0.95 0.03 60)" />
-            <text x={b.tx} y={PAD_T + 8} fontSize="10" fontWeight="600" fill="oklch(0.45 0.08 55)">
-              {b.title.slice(0, 22)}
-            </text>
-          </g>
-        ))}
+        {updateBands.map((b) => {
+          const isSelected = selectedUpdateId === b.id;
+          return (
+            <rect
+              key={b.id}
+              x={b.x}
+              y={PAD_T - 4}
+              width={b.w}
+              height={plotH + 8}
+              fill={isSelected ? "oklch(0.91 0.05 60)" : "oklch(0.95 0.03 60)"}
+              className="cursor-pointer transition-colors"
+              onClick={() => setSelectedUpdateId(isSelected ? null : b.id)}
+            >
+              <title>{b.title}</title>
+            </rect>
+          );
+        })}
 
         {visMarkers.map((m) => (
           <g key={m.id}>
@@ -244,12 +292,95 @@ function WeeklyOverviewChart({
         {bPath ? <path d={bPath} fill="none" stroke="#223540" strokeWidth="2" strokeDasharray="5 4" /> : null}
         {gPath ? <path d={gPath} fill="none" stroke="#00a99d" strokeWidth="2.5" strokeLinejoin="round" /> : null}
 
+        {updateBands.map((b) => {
+          const isSelected = selectedUpdateId === b.id;
+          const cy = PAD_T + 2;
+          return (
+            <g
+              key={`icon-${b.id}`}
+              role="button"
+              tabIndex={0}
+              aria-label={`View Google update: ${b.title}`}
+              aria-pressed={isSelected}
+              className="cursor-pointer focus:outline-none"
+              onClick={() => setSelectedUpdateId(isSelected ? null : b.id)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  setSelectedUpdateId(isSelected ? null : b.id);
+                }
+              }}
+            >
+              <title>{`${b.title} (${shortDate(b.begin)}${b.end ? ` – ${shortDate(b.end)}` : ", rolling out"})`}</title>
+              <circle
+                cx={b.ix}
+                cy={cy}
+                r="9.5"
+                fill="#ffffff"
+                stroke={isSelected ? "#d97706" : "#d8dde2"}
+                strokeWidth={isSelected ? "1.6" : "1"}
+              />
+              <g transform={`translate(${b.ix - 6}, ${cy - 6}) scale(0.5)`}>
+                <path
+                  d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z"
+                  fill="#4285F4"
+                />
+                <path
+                  d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                  fill="#34A853"
+                />
+                <path
+                  d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+                  fill="#FBBC05"
+                />
+                <path
+                  d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+                  fill="#EA4335"
+                />
+              </g>
+            </g>
+          );
+        })}
+
         {xLabels.map(({ w, i }) => (
           <text key={w} x={xAt(i)} y={H - 8} fontSize="10" textAnchor="middle" fill="#909a9f">
             {shortDate(w)}
           </text>
         ))}
       </svg>
+
+      {selectedUpdate ? (
+        <div className="flex items-start justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-[#171a22]">
+          <div className="space-y-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-[#0a0c0f]">{selectedUpdate.title}</span>
+              <span className="text-[11px] text-[#4a5560]">
+                {shortDate(selectedUpdate.begin)}
+                {selectedUpdate.end ? ` – ${shortDate(selectedUpdate.end)}` : " – rolling out"}
+              </span>
+            </div>
+            {selectedUpdate.summary ? <p className="text-[#4a5560]">{selectedUpdate.summary}</p> : null}
+            {selectedUpdate.url ? (
+              <a
+                href={selectedUpdate.url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-block font-semibold text-[#00857b] hover:underline"
+              >
+                Google Search Status details →
+              </a>
+            ) : null}
+          </div>
+          <button
+            type="button"
+            onClick={() => setSelectedUpdateId(null)}
+            aria-label="Close update details"
+            className="shrink-0 rounded px-1.5 py-0.5 text-[#4a5560] hover:bg-amber-100 hover:text-[#0a0c0f]"
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
 
       <div className="flex flex-wrap items-center gap-4 text-[11px] text-[#4a5560]">
         <span className="inline-flex items-center gap-1.5">
@@ -260,7 +391,7 @@ function WeeklyOverviewChart({
         </span>
         {updateBands.length > 0 ? (
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 bg-[oklch(0.95_0.03_60)]" /> Google update rolling out
+            <span className="h-2.5 w-2.5 rounded-sm bg-[oklch(0.95_0.03_60)]" /> Google update (click icon for details)
           </span>
         ) : null}
         {visMarkers.length > 0 ? (

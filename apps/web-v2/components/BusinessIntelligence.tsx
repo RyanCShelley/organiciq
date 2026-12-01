@@ -107,29 +107,77 @@ function toCsv(data: Bi, noEvents: boolean) {
 const th = "px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-[var(--text-tertiary)]";
 const td = "px-3 py-2 tabular-nums";
 
-/** How the AI platforms answered the term's paired prompt: one chip per platform, and the count against the run before. */
+const PLATFORM_ORDER = ["ChatGPT", "Claude", "Gemini", "Perplexity"];
+
+function engineIconSrc(platform: string): string | null {
+  const key = platform.toLowerCase();
+  if (key.includes("chatgpt") || key.includes("openai")) return "/icons/engines/chatgpt.svg";
+  if (key.includes("gemini") || key.includes("google")) return "/icons/engines/gemini.svg";
+  if (key.includes("perplexity")) return "/icons/engines/perplexity.png";
+  if (key.includes("claude") || key.includes("anthropic")) return "/icons/engines/claude.svg";
+  return null;
+}
+
+/** How the AI platforms answered the term's paired prompt: colorized icon when cited, grayed out otherwise. */
 function AiVisibility({ k }: { k: BiKeyword }) {
   if (!k.prompt) return <span className="text-xs text-[var(--text-tertiary)]">{k.in_watchlist ? "no prompt paired" : "not on the watchlist"}</span>;
   if (!k.ai) return <span className="text-xs text-[var(--text-tertiary)]">not asked in the latest run</span>;
   const { ai } = k;
-  const was = ai.previous_cited == null ? null : `${ai.previous_cited} cited, ${ai.previous_mentioned} named`;
+  const entries = Object.entries(ai.by_platform).sort(([a], [b]) => {
+    const ia = PLATFORM_ORDER.indexOf(a);
+    const ib = PLATFORM_ORDER.indexOf(b);
+    return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || a.localeCompare(b);
+  });
+  const was = ai.previous_cited == null ? null : `before: ${ai.previous_cited} cited, ${ai.previous_mentioned} named`;
+  const summaryTitle = `${ai.cited} cited, ${ai.mentioned} named of ${ai.platforms}${was ? ` (${was})` : ""}`;
   return (
-    <div className="space-y-1">
-      <div className="flex flex-wrap gap-1">
-        {Object.entries(ai.by_platform).map(([platform, v]) => (
-          <span
-            key={platform}
-            title={`${platform}: ${v.cited ? "cites the site" : v.named ? "names the brand" : "does not name the brand"}`}
-            className={`rounded px-1.5 py-0.5 text-[0.7rem] font-semibold ${v.cited ? "bg-green-100 text-green-800" : v.named ? "bg-teal-50 text-teal-800" : "bg-[var(--bg)] text-[var(--text-tertiary)]"}`}
-          >
-            {platform} {v.cited ? "cited" : v.named ? "named" : "–"}
-          </span>
-        ))}
+    <div className="flex items-center gap-2">
+      <div className="flex items-center gap-1.5">
+        {entries.map(([platform, v]) => {
+          const src = engineIconSrc(platform);
+          const status = v.cited ? "cited" : v.named ? "named, not cited" : "not cited";
+          return (
+            <span
+              key={platform}
+              title={`${platform}: ${status}`}
+              aria-label={`${platform}: ${status}`}
+              className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition-opacity ${
+                v.cited
+                  ? "bg-emerald-50 ring-1 ring-emerald-500/50"
+                  : v.named
+                    ? "bg-[var(--bg)] ring-1 ring-[var(--border)]"
+                    : "bg-[var(--bg)]/60"
+              }`}
+            >
+              {src ? (
+                <img
+                  src={src}
+                  alt={platform}
+                  className={`h-3.5 w-3.5 object-contain ${
+                    v.cited ? "opacity-100" : v.named ? "grayscale opacity-50" : "grayscale opacity-25"
+                  }`}
+                />
+              ) : (
+                <span
+                  className={`text-[10px] font-bold ${
+                    v.cited ? "text-emerald-700" : v.named ? "text-[var(--text-secondary)]" : "text-[var(--text-tertiary)] opacity-40"
+                  }`}
+                >
+                  {platform.slice(0, 1).toUpperCase()}
+                </span>
+              )}
+            </span>
+          );
+        })}
       </div>
-      <div className="text-xs text-[var(--text-secondary)]">
-        {ai.cited} cited, {ai.mentioned} named of {ai.platforms}
-        {was ? <span className="text-[var(--text-tertiary)]"> · before: {was}</span> : null}
-      </div>
+      <span
+        title={summaryTitle}
+        className={`whitespace-nowrap text-xs tabular-nums ${
+          ai.cited > 0 ? "font-semibold text-emerald-700" : "text-[var(--text-tertiary)]"
+        }`}
+      >
+        {ai.cited}/{ai.platforms} cited
+      </span>
     </div>
   );
 }
