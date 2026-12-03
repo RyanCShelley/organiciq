@@ -84,7 +84,9 @@ function deltaDisplay(
 function WeeklyOverviewChart({
   weeks,
   gSeries,
+  gSiteSeries,
   bSeries,
+  bSiteSeries,
   bingSeriesScope = "watchlist",
   updates,
   annotations,
@@ -94,7 +96,9 @@ function WeeklyOverviewChart({
 }: {
   weeks: string[];
   gSeries: SvWeek[];
+  gSiteSeries?: SvWeek[];
   bSeries: SvWeek[];
+  bSiteSeries?: SvWeek[];
   bingSeriesScope?: Sv["bing_series_scope"];
   updates: Sv["updates"];
   annotations: Sv["annotations"];
@@ -114,8 +118,11 @@ function WeeklyOverviewChart({
   const plotW = W - PAD_L - PAD_R;
   const plotH = H - PAD_T - PAD_B;
 
-  const gVals = gSeries.map((s) => (metric === "clicks" ? (hasGsc ? s.clicks : null) : s.position));
-  const bVals = bSeries.map((s) => (metric === "clicks" ? s.clicks : s.position));
+  const activeGSeries = metric === "clicks" && gSiteSeries && gSiteSeries.length > 0 ? gSiteSeries : gSeries;
+  const activeBSeries = metric === "clicks" && bSiteSeries && bSiteSeries.length > 0 ? bSiteSeries : bSeries;
+
+  const gVals = activeGSeries.map((s) => (metric === "clicks" ? (hasGsc ? s.clicks : null) : s.position));
+  const bVals = activeBSeries.map((s) => (metric === "clicks" ? s.clicks : s.position));
   const allNums = [...gVals, ...bVals].filter((v): v is number => v != null);
 
   const minV = metric === "pos" ? Math.max(1, Math.floor(Math.min(...(allNums.length ? allNums : [1])))) : 0;
@@ -481,7 +488,10 @@ function WeeklyOverviewChart({
         </span>
         <span className="inline-flex items-center gap-1.5">
           <span className="w-3.5 border-t-2 border-dashed border-[#223540]" />{" "}
-          {bingSeriesScope === "site" ? "Bing (site-wide)" : "Bing"}
+          {metric === "pos" && bingSeriesScope === "site" ? "Bing (site-wide)" : "Bing"}
+        </span>
+        <span className="text-[#7a838c]">
+          · {metric === "clicks" ? "All site clicks" : "Watchlist avg position"}
         </span>
         {updateBands.length > 0 ? (
           <span className="inline-flex items-center gap-1.5">
@@ -1077,7 +1087,9 @@ export function SearchVisibility({
               <WeeklyOverviewChart
                 weeks={data.weeks}
                 gSeries={data.series}
+                gSiteSeries={data.google_site_series}
                 bSeries={data.bing_series}
+                bSiteSeries={data.bing_site_series}
                 bingSeriesScope={data.bing_series_scope}
                 updates={data.updates}
                 annotations={data.annotations}
