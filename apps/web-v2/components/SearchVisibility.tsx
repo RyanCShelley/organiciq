@@ -85,6 +85,7 @@ function WeeklyOverviewChart({
   weeks,
   gSeries,
   bSeries,
+  bingSeriesScope = "watchlist",
   updates,
   annotations,
   metric,
@@ -94,6 +95,7 @@ function WeeklyOverviewChart({
   weeks: string[];
   gSeries: SvWeek[];
   bSeries: SvWeek[];
+  bingSeriesScope?: Sv["bing_series_scope"];
   updates: Sv["updates"];
   annotations: Sv["annotations"];
   metric: ChartMetric;
@@ -478,7 +480,8 @@ function WeeklyOverviewChart({
           <span className="h-[2.5px] w-3.5 bg-[#00a99d]" /> Google
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="w-3.5 border-t-2 border-dashed border-[#223540]" /> Bing
+          <span className="w-3.5 border-t-2 border-dashed border-[#223540]" />{" "}
+          {bingSeriesScope === "site" ? "Bing (site-wide)" : "Bing"}
         </span>
         {updateBands.length > 0 ? (
           <span className="inline-flex items-center gap-1.5">
@@ -730,8 +733,12 @@ export function SearchVisibility({
 
   if (!data) return null;
 
-  const combinedClicksNow = (hasGsc ? data.now.clicks : 0) + (data.sources.has_bing ? data.bing_now.clicks : 0);
-  const combinedClicksBefore = (hasGsc ? data.before.clicks : 0) + (data.sources.has_bing ? data.bing_before.clicks : 0);
+  const bingIsSiteWide = data.bing_series_scope === "site";
+  const bingTotalsNow = bingIsSiteWide ? data.bing_site.now : data.bing_now;
+  const bingTotalsBefore = bingIsSiteWide ? data.bing_site.before : data.bing_before;
+
+  const combinedClicksNow = (hasGsc ? data.now.clicks : 0) + (data.sources.has_bing ? bingTotalsNow.clicks : 0);
+  const combinedClicksBefore = (hasGsc ? data.before.clicks : 0) + (data.sources.has_bing ? bingTotalsBefore.clicks : 0);
   const clicksDelta =
     hasGsc || data.sources.has_bing ? deltaDisplay(combinedClicksNow, combinedClicksBefore) : { text: "no data", color: "#7a838c" };
 
@@ -1059,7 +1066,9 @@ export function SearchVisibility({
                 <div className="text-xs font-semibold" style={{ color: clicksDelta.color }}>
                   {clicksDelta.text}
                 </div>
-                <div className="text-xs text-[#7a838c]">Google and Bing combined</div>
+                <div className="text-xs text-[#7a838c]">
+                  {bingIsSiteWide ? "Google (watchlist) + Bing (site-wide)" : "Google and Bing combined"}
+                </div>
               </div>
             </div>
 
@@ -1069,6 +1078,7 @@ export function SearchVisibility({
                 weeks={data.weeks}
                 gSeries={data.series}
                 bSeries={data.bing_series}
+                bingSeriesScope={data.bing_series_scope}
                 updates={data.updates}
                 annotations={data.annotations}
                 metric={metric}
@@ -1136,15 +1146,19 @@ export function SearchVisibility({
                   {
                     name: "Bing",
                     dot: "#223540",
-                    show: data.sources.has_bing ? String(data.bing_now.showing) : "—",
-                    showDelta: deltaDisplay(data.bing_now.showing, data.bing_before.showing),
-                    p1: data.sources.has_bing ? String(data.bing_now.page_one) : "—",
-                    p1Delta: deltaDisplay(data.bing_now.page_one, data.bing_before.page_one),
-                    avg: data.sources.has_bing && data.bing_now.position != null ? `#${data.bing_now.position.toFixed(1)}` : "—",
-                    avgDelta: deltaDisplay(data.bing_now.position, data.bing_before.position, { lowerIsBetter: true }),
-                    clk: data.sources.has_bing ? data.bing_now.clicks.toLocaleString("en-US") : "—",
-                    clkDelta: deltaDisplay(data.bing_now.clicks, data.bing_before.clicks),
-                    note: data.sources.has_bing ? `Bing Webmaster · weekly · through ${shortDate(data.sources.bing_through)}` : "No Bing data in range",
+                    show: data.sources.has_bing ? String(bingTotalsNow.showing) : "—",
+                    showDelta: deltaDisplay(bingTotalsNow.showing, bingTotalsBefore.showing),
+                    p1: data.sources.has_bing ? String(bingTotalsNow.page_one) : "—",
+                    p1Delta: deltaDisplay(bingTotalsNow.page_one, bingTotalsBefore.page_one),
+                    avg: data.sources.has_bing && bingTotalsNow.position != null ? `#${bingTotalsNow.position.toFixed(1)}` : "—",
+                    avgDelta: deltaDisplay(bingTotalsNow.position, bingTotalsBefore.position, { lowerIsBetter: true }),
+                    clk: data.sources.has_bing ? bingTotalsNow.clicks.toLocaleString("en-US") : "—",
+                    clkDelta: deltaDisplay(bingTotalsNow.clicks, bingTotalsBefore.clicks),
+                    note: !data.sources.has_bing
+                      ? "No Bing data in range"
+                      : bingIsSiteWide
+                        ? `Bing Webmaster · weekly · site-wide · through ${shortDate(data.sources.bing_through)}`
+                        : `Bing Webmaster · weekly · through ${shortDate(data.sources.bing_through)}`,
                   },
                   {
                     name: "SE Ranking",
@@ -1631,8 +1645,12 @@ export function SearchVisibility({
                         </div>
                       );
                     })()}
-                    <div className="text-xs text-[#7a838c]">
-                      {data.sources.bing_through ? `Latest week: ${shortDate(data.sources.bing_through)}` : "No Bing data"}
+                    <div className="text-xs text-[#7a838c] tabular-nums">
+                      {selectedTerm.bing.impressions > 0
+                        ? `${selectedTerm.bing.impressions.toLocaleString("en-US")} impr · ${selectedTerm.bing.clicks.toLocaleString("en-US")} clicks`
+                        : data.sources.bing_through
+                          ? `Latest week: ${shortDate(data.sources.bing_through)}`
+                          : "No Bing data"}
                     </div>
                   </div>
 

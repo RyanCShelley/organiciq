@@ -266,3 +266,31 @@ def test_search_visibility_includes_range_annotations(client, db, client_a, admi
     assert out["annotations"][0]["type"] == "visibility_check"
     assert out["annotations"][0]["type_label"] == "Visibility check"
     assert out["annotations"][0]["description"] == "Monthly search check: promoted rising terms"
+
+
+def test_bing_series_does_not_drop_to_zero_after_bing_through(client, db, client_a, admin_user):
+    watch(db, client_a, "Sunscreen", "natural sunscreen")
+    # GSC has data through week of 2026-10-19 (Monday), while Bing is only through 2026-10-16 (week of 2026-10-12)
+    gsc(db, client_a, date(2026, 10, 12), "natural sunscreen", 100, 5.0, clicks=10)
+    gsc(db, client_a, date(2026, 10, 19), "natural sunscreen", 120, 4.0, clicks=12)
+    db.add(
+        FactBingQueryStat(
+            client_id=client_a.id,
+            week_start=date(2026, 10, 16),
+            query="untracked bing query",
+            query_key="untracked bing query",
+            impressions=200,
+            clicks=15,
+            avg_impression_position=Decimal("6.0"),
+        )
+    )
+    db.commit()
+
+    out = get(client, client_a, admin_user).json()
+    assert out["bing_series_scope"] == "site"
+    assert out["weeks"] == ["2026-10-12", "2026-10-19"]
+    by_week = {w["week"]: w for w in out["bing_series"]}
+    assert by_week["2026-10-12"]["clicks"] == 15
+    assert by_week["2026-10-19"]["clicks"] is None
+    assert by_week["2026-10-19"]["impressions"] is None
+    assert by_week["2026-10-19"]["position"] is None
