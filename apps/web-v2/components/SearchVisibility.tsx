@@ -101,6 +101,7 @@ function WeeklyOverviewChart({
   onMetricChange: (m: ChartMetric) => void;
 }) {
   const [selectedUpdateId, setSelectedUpdateId] = useState<string | null>(null);
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const W = 720;
   const H = 220;
@@ -218,6 +219,18 @@ function WeeklyOverviewChart({
     .filter((a) => weeks.length > 0 && a.date >= weeks[0])
     .map((a) => ({ id: a.id, x: xForDate(a.date), label: a.description }));
 
+  const clampedHoverIdx = hoverIdx != null && hoverIdx >= 0 && hoverIdx < weeks.length ? hoverIdx : null;
+  const hoverWeek = clampedHoverIdx != null ? weeks[clampedHoverIdx] : null;
+  const hoverG = clampedHoverIdx != null ? gVals[clampedHoverIdx] : null;
+  const hoverB = clampedHoverIdx != null ? bVals[clampedHoverIdx] : null;
+  const hoverX = clampedHoverIdx != null ? xAt(clampedHoverIdx) : null;
+
+  const formatHoverVal = (val: number | null | undefined) => {
+    if (val == null) return "—";
+    if (metric === "pos") return `#${val.toFixed(1).replace(/\.0$/, "")}`;
+    return Math.round(val).toLocaleString("en-US");
+  };
+
   return (
     <div className="flex flex-col gap-2.5 rounded-xl border border-[#ececec] bg-white p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -245,7 +258,24 @@ function WeeklyOverviewChart({
         </div>
       </div>
 
-      <svg width="100%" viewBox={`0 0 ${W} ${H}`} className="block overflow-visible">
+      <div className="relative">
+        <svg
+          width="100%"
+          viewBox={`0 0 ${W} ${H}`}
+          className="block overflow-visible"
+          onMouseLeave={() => setHoverIdx(null)}
+          onMouseMove={(e) => {
+            if (weeks.length === 0) return;
+            if (weeks.length === 1) {
+              setHoverIdx(0);
+              return;
+            }
+            const rect = e.currentTarget.getBoundingClientRect();
+            const svgX = ((e.clientX - rect.left) / rect.width) * W;
+            const idx = Math.round(((svgX - PAD_L) / plotW) * (weeks.length - 1));
+            setHoverIdx(Math.max(0, Math.min(weeks.length - 1, idx)));
+          }}
+        >
         {updateBands.map((b) => {
           const isSelected = selectedUpdateId === b.id;
           return (
@@ -347,7 +377,68 @@ function WeeklyOverviewChart({
             {shortDate(w)}
           </text>
         ))}
-      </svg>
+
+        {hoverX != null ? (
+          <g className="pointer-events-none">
+            <line
+              x1={hoverX}
+              x2={hoverX}
+              y1={PAD_T}
+              y2={PAD_T + plotH}
+              stroke="#cbd2d9"
+              strokeWidth="1"
+              strokeDasharray="3 3"
+            />
+            {hoverB != null ? (
+              <circle
+                cx={hoverX}
+                cy={yAt(hoverB)}
+                r="4"
+                fill="#223540"
+                stroke="#ffffff"
+                strokeWidth="1.5"
+              />
+            ) : null}
+            {hoverG != null ? (
+              <circle
+                cx={hoverX}
+                cy={yAt(hoverG)}
+                r="4.5"
+                fill="#00a99d"
+                stroke="#ffffff"
+                strokeWidth="1.5"
+              />
+            ) : null}
+          </g>
+        ) : null}
+        </svg>
+
+        {hoverWeek != null && hoverX != null ? (
+          <div
+            className="pointer-events-none absolute top-7 z-10 min-w-[140px] rounded-lg border border-[#e2e6ea] bg-white/95 px-2.5 py-2 text-xs shadow-md backdrop-blur-xs"
+            style={{
+              left: `${(hoverX / W) * 100}%`,
+              transform: hoverX / W > 0.65 ? "translateX(calc(-100% - 10px))" : "translateX(10px)",
+            }}
+          >
+            <div className="mb-1 font-semibold text-[#0a0c0f]">Week of {shortDate(hoverWeek)}</div>
+            <div className="flex items-center justify-between gap-4 text-[#171a22]">
+              <span className="inline-flex items-center gap-1.5 text-[#4a5560]">
+                <span className="h-2 w-2 rounded-full bg-[#00a99d]" />
+                Google
+              </span>
+              <span className="font-semibold tabular-nums">{formatHoverVal(hoverG)}</span>
+            </div>
+            <div className="mt-0.5 flex items-center justify-between gap-4 text-[#171a22]">
+              <span className="inline-flex items-center gap-1.5 text-[#4a5560]">
+                <span className="h-2 w-2 rounded-full bg-[#223540]" />
+                Bing
+              </span>
+              <span className="font-semibold tabular-nums">{formatHoverVal(hoverB)}</span>
+            </div>
+          </div>
+        ) : null}
+      </div>
 
       {selectedUpdate ? (
         <div className="flex items-start justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-[#171a22]">
