@@ -294,3 +294,39 @@ def test_bing_series_does_not_drop_to_zero_after_bing_through(client, db, client
     assert by_week["2026-10-19"]["clicks"] is None
     assert by_week["2026-10-19"]["impressions"] is None
     assert by_week["2026-10-19"]["position"] is None
+
+
+def test_site_series_include_all_clicks_beyond_watchlist(client, db, client_a, admin_user):
+    watch(db, client_a, "Sunscreen", "natural sunscreen")
+    # Watchlist term has 2 clicks; untracked query has 40 clicks
+    gsc(db, client_a, date(2026, 10, 12), "natural sunscreen", 50, 5.0, clicks=2)
+    gsc(db, client_a, date(2026, 10, 12), "untracked gsc query", 500, 3.0, clicks=40)
+    db.add(
+        FactBingQueryStat(
+            client_id=client_a.id,
+            week_start=date(2026, 10, 16),
+            query="natural sunscreen",
+            query_key="natural sunscreen",
+            impressions=20,
+            clicks=1,
+            avg_impression_position=Decimal("8.0"),
+        )
+    )
+    db.add(
+        FactBingQueryStat(
+            client_id=client_a.id,
+            week_start=date(2026, 10, 16),
+            query="untracked bing query",
+            query_key="untracked bing query",
+            impressions=300,
+            clicks=25,
+            avg_impression_position=Decimal("4.0"),
+        )
+    )
+    db.commit()
+
+    out = get(client, client_a, admin_user).json()
+    assert out["series"][0]["clicks"] == 2
+    assert out["google_site_series"][0]["clicks"] == 42
+    assert out["bing_series"][0]["clicks"] == 1
+    assert out["bing_site_series"][0]["clicks"] == 26

@@ -249,6 +249,67 @@ def _weekly(
     return weeks, dict(per_term), series_map
 
 
+def _gsc_site_weekly(
+    db: Session, client: Client, start: date, end: date
+) -> dict[str, dict[str, Any]]:
+    """Site-wide weekly Google Search Console totals truncated to Monday."""
+    week = func.date_trunc("week", FactGscQueryPage.date)
+    rows = (
+        db.query(
+            week,
+            func.sum(FactGscQueryPage.impressions),
+            func.sum(FactGscQueryPage.clicks),
+            func.sum(FactGscQueryPage.average_position * FactGscQueryPage.impressions),
+        )
+        .filter(
+            FactGscQueryPage.client_id == client.id,
+            FactGscQueryPage.date >= start,
+            FactGscQueryPage.date <= end,
+        )
+        .group_by(week)
+        .all()
+    )
+    out: dict[str, dict[str, Any]] = {}
+    for w, imp, clk, weighted in rows:
+        w_iso = w.date().isoformat()
+        imp_f = float(imp or 0)
+        clk_f = float(clk or 0)
+        weighted_f = float(weighted or 0)
+        out[w_iso] = {
+            "impressions": round(imp_f),
+            "clicks": round(clk_f),
+            "position": round(weighted_f / imp_f, 1) if imp_f else None,
+        }
+    return out
+
+
+def _align_weekly_series(
+    weeks: list[str],
+    weekly_map: dict[str, dict[str, Any]],
+    through_week: str | None,
+) -> list[dict[str, Any]]:
+    """Align a weekly map to the shared weeks axis, leaving unreported future weeks as None."""
+    if not weekly_map:
+        return []
+    out: list[dict[str, Any]] = []
+    for w in weeks:
+        if w in weekly_map:
+            row = weekly_map[w]
+            out.append(
+                {
+                    "week": w,
+                    "impressions": row["impressions"],
+                    "clicks": row["clicks"],
+                    "position": row["position"],
+                }
+            )
+        elif through_week is not None and w > through_week:
+            out.append({"week": w, "impressions": None, "clicks": None, "position": None})
+        else:
+            out.append({"week": w, "impressions": 0, "clicks": 0, "position": None})
+    return out
+
+
 def _like_escape(token: str) -> str:
     escaped = token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return f"%{escaped}%"
@@ -615,11 +676,14 @@ def build(db: Session, client: Client, start: date, end: date, bucket_id: str | 
     ser = _ser(db, client, keys, start, end) if keys else {}
 
     gsc_weeks, gsc_per_term, gsc_series_map = _weekly(db, client, keys, start, end) if keys else ([], {}, {})
+    gsc_site_weekly = _gsc_site_weekly(db, client, start, end)
     bing_watch_weekly = _bing_weekly(db, client, keys, start, end) if keys else {}
     bing_site_weekly = _bing_weekly(db, client, None, start, end)
     bing_active_weekly = bing_watch_weekly if bing_watch_weekly else bing_site_weekly
     bing_series_scope = "watchlist" if bing_watch_weekly else ("site" if bing_site_weekly else "none")
-    weeks = sorted(set(gsc_weeks) | set(bing_active_weekly.keys()))[-WEEKS_SHOWN:]
+    weeks = sorted(
+        set(gsc_weeks) | set(gsc_site_weekly.keys()) | set(bing_active_weekly.keys()) | set(bing_site_weekly.keys())
+    )[-WEEKS_SHOWN:]
 
     per_term: dict[str, list[float | None]] = {
         k: [gsc_per_term.get(k, {}).get(w) for w in weeks]
@@ -627,36 +691,14 @@ def build(db: Session, client: Client, start: date, end: date, bucket_id: str | 
     }
     # The newest day Search Console / Bing has reported for this client, whatever range is on screen.
     google_through = db.query(func.max(FactGscQueryPage.date)).filter(FactGscQueryPage.client_id == client.id).scalar()
+    google_through_week = (google_through - timedelta(days=google_through.weekday())).isoformat() if google_through else None
     bing_through = db.query(func.max(FactBingQueryStat.week_start)).filter(FactBingQueryStat.client_id == client.id).scalar()
     bing_through_week = (bing_through - timedelta(days=bing_through.weekday())).isoformat() if bing_through else None
 
-    series = (
-        [
-            gsc_series_map.get(w, {"week": w, "impressions": 0, "clicks": 0, "position": None})
-            for w in weeks
-        ]
-        if gsc_weeks
-        else []
-    )
-    bing_series = (
-        [
-            {
-                "week": w,
-                **(
-                    bing_active_weekly[w]
-                    if w in bing_active_weekly
-                    else (
-                        {"impressions": None, "clicks": None, "position": None}
-                        if bing_through_week is not None and w > bing_through_week
-                        else {"impressions": 0, "clicks": 0, "position": None}
-                    )
-                ),
-            }
-            for w in weeks
-        ]
-        if bing_active_weekly
-        else []
-    )
+    series = _align_weekly_series(weeks, gsc_series_map, google_through_week) if gsc_weeks else []
+    google_site_series = _align_weekly_series(weeks, gsc_site_weekly, google_through_week)
+    bing_series = _align_weekly_series(weeks, bing_active_weekly, bing_through_week)
+    bing_site_series = _align_weekly_series(weeks, bing_site_weekly, bing_through_week)
 
     rows = []
     for t in terms:
@@ -736,7 +778,9 @@ def build(db: Session, client: Client, start: date, end: date, bucket_id: str | 
         "bing_site": {"now": bing_site_now, "before": bing_site_before},
         "distribution": {"now": dict(distribution["now"]), "before": dict(distribution["before"])},
         "weeks": weeks, "series": series,
+        "google_site_series": google_site_series,
         "bing_series": bing_series,
+        "bing_site_series": bing_site_series,
         "bing_series_scope": bing_series_scope,
         "winners": sorted((r for r in ranked if r["move"] > 0), key=lambda r: -r["move"])[:MOVERS_SHOWN],
         "losers": sorted((r for r in ranked if r["move"] < 0), key=lambda r: r["move"])[:MOVERS_SHOWN],

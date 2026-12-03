@@ -56,7 +56,9 @@ export type Sv = {
   distribution: { now: Record<string, number>; before: Record<string, number> };
   weeks: string[];
   series: SvWeek[];
+  google_site_series: SvWeek[];
   bing_series: SvWeek[];
+  bing_site_series: SvWeek[];
   bing_series_scope: "watchlist" | "site" | "none";
   winners: SvTerm[];
   losers: SvTerm[];
