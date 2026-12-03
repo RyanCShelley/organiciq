@@ -18,7 +18,7 @@ export type SvTerm = {
 
 export type SvTotals = { showing: number; page_one: number; clicks: number; impressions: number; position: number | null };
 export type SvUpdate = { id: string; title: string; begin: string; end: string | null; summary: string | null; url: string | null };
-export type SvWeek = { week: string; impressions: number; clicks: number; position: number | null };
+export type SvWeek = { week: string; impressions: number | null; clicks: number | null; position: number | null };
 export type SvUnsungHero = {
   query: string;
   key: string;

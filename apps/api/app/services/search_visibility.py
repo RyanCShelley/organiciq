@@ -625,6 +625,11 @@ def build(db: Session, client: Client, start: date, end: date, bucket_id: str | 
         k: [gsc_per_term.get(k, {}).get(w) for w in weeks]
         for k in keys
     }
+    # The newest day Search Console / Bing has reported for this client, whatever range is on screen.
+    google_through = db.query(func.max(FactGscQueryPage.date)).filter(FactGscQueryPage.client_id == client.id).scalar()
+    bing_through = db.query(func.max(FactBingQueryStat.week_start)).filter(FactBingQueryStat.client_id == client.id).scalar()
+    bing_through_week = (bing_through - timedelta(days=bing_through.weekday())).isoformat() if bing_through else None
+
     series = (
         [
             gsc_series_map.get(w, {"week": w, "impressions": 0, "clicks": 0, "position": None})
@@ -635,7 +640,18 @@ def build(db: Session, client: Client, start: date, end: date, bucket_id: str | 
     )
     bing_series = (
         [
-            {"week": w, **bing_active_weekly.get(w, {"impressions": 0, "clicks": 0, "position": None})}
+            {
+                "week": w,
+                **(
+                    bing_active_weekly[w]
+                    if w in bing_active_weekly
+                    else (
+                        {"impressions": None, "clicks": None, "position": None}
+                        if bing_through_week is not None and w > bing_through_week
+                        else {"impressions": 0, "clicks": 0, "position": None}
+                    )
+                ),
+            }
             for w in weeks
         ]
         if bing_active_weekly
@@ -694,10 +710,6 @@ def build(db: Session, client: Client, start: date, end: date, bucket_id: str | 
     bing_site_before_map = _bing_all(db, client, ps, pe)
     bing_site_now = totals(bing_site_now_map)
     bing_site_before = totals(bing_site_before_map)
-
-    # The newest day Search Console / Bing has reported for this client, whatever range is on screen.
-    google_through = db.query(func.max(FactGscQueryPage.date)).filter(FactGscQueryPage.client_id == client.id).scalar()
-    bing_through = db.query(func.max(FactBingQueryStat.week_start)).filter(FactBingQueryStat.client_id == client.id).scalar()
 
     annotations_out = [
         {
