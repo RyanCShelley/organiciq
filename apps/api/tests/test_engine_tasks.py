@@ -190,3 +190,41 @@ def test_the_assignee_picker_lists_everyone_in_teamwork(client, db, client_a, ad
     res = client.get("/v2/engine/tasks/people", headers=h(client_a, admin_user))
     assert res.status_code == 200 and [p["name"] for p in res.json()] == ["Amy", "Zed"]
     v2_tasks._PEOPLE_CACHE.update(at=0.0, rows=[])
+
+
+def test_unfinished_work_from_earlier_months_is_listed_as_leftover(client, db, client_a, admin_user):
+    head = h(client_a, admin_user)
+    open_id = client.post("/v2/engine/tasks", json=BODY, headers=head).json()["task"]["id"]
+    done_id = client.post("/v2/engine/tasks", json={**BODY, "rule_id": "S-2", "page": "https://shop.example/p2"}, headers=head).json()["task"]["id"]
+    gone_id = client.post("/v2/engine/tasks", json={**BODY, "rule_id": "S-3", "page": "https://shop.example/p3"}, headers=head).json()["task"]["id"]
+    client.patch(f"/v2/engine/tasks/{done_id}", json={"status": "shipped"}, headers=head)
+    client.patch(f"/v2/engine/tasks/{gone_id}", json={"status": "dropped"}, headers=head)
+    later = client.get("/v2/engine/tasks?month=2026-12", headers=head).json()
+    assert [t["id"] for t in later["leftover"]] == [open_id]  # shipped and dropped work is not left over
+    assert later["tasks"] == [] and later["first_month"] == "2026-10"
+    assert client.get("/v2/engine/tasks?month=2026-10", headers=head).json()["leftover"] == []  # its own month is not "earlier"
+
+
+def test_moving_leftover_work_puts_it_on_the_later_plan_and_counts_it_there(client, db, client_a, admin_user):
+    head = h(client_a, admin_user)
+    tid = client.post("/v2/engine/tasks", json=BODY, headers=head).json()["task"]["id"]
+    moved = client.post(f"/v2/engine/tasks/{tid}/move", json={"month": "2026-11"}, headers=head)
+    assert moved.status_code == 200 and moved.json()["month"] == "2026-11" and moved.json()["moved_from"] == "2026-10"
+    again = client.post(f"/v2/engine/tasks/{tid}/move", json={"month": "2026-12"}, headers=head).json()
+    assert again["month"] == "2026-12" and again["moved_from"] == "2026-10"  # still names where it started
+    plan = client.get("/v2/engine/tasks?month=2026-12", headers=head).json()
+    assert [t["id"] for t in plan["tasks"]] == [tid] and plan["leftover"] == [] and plan["allowance"]["used"] == 1
+    assert client.get("/v2/engine/tasks?month=2026-10", headers=head).json()["tasks"] == []
+
+
+def test_a_move_is_refused_backwards_when_finished_or_when_it_would_make_a_twin(client, db, client_a, client_b, admin_user):
+    head = h(client_a, admin_user)
+    tid = client.post("/v2/engine/tasks", json=BODY, headers=head).json()["task"]["id"]
+    assert client.post(f"/v2/engine/tasks/{tid}/move", json={"month": "2026-09"}, headers=head).status_code == 400
+    assert client.post(f"/v2/engine/tasks/{tid}/move", json={"month": "soon"}, headers=head).status_code == 400
+    assert client.post(f"/v2/engine/tasks/{tid}/move", json={"month": "2026-11"}, headers=client_header(client_b.id, admin_user.email)).status_code == 404
+    client.post("/v2/engine/tasks", json={**BODY, "month": "2026-11"}, headers=head)
+    twin = client.post(f"/v2/engine/tasks/{tid}/move", json={"month": "2026-11"}, headers=head)
+    assert twin.status_code == 409 and "already on the 2026-11 plan" in twin.json()["detail"]
+    client.patch(f"/v2/engine/tasks/{tid}", json={"status": "shipped"}, headers=head)
+    assert client.post(f"/v2/engine/tasks/{tid}/move", json={"month": "2026-12"}, headers=head).status_code == 400

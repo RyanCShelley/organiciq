@@ -108,6 +108,15 @@ export async function updateTaskAction(
   }
 }
 
+export async function moveTaskAction(clientId: string, id: string, month: string): Promise<TaskResult> {
+  try {
+    const task = await apiFetch<EngineTask>(`/v2/engine/tasks/${id}/move`, { method: "POST", clientId, body: { month } });
+    return { ok: true, value: task };
+  } catch (error) {
+    return failure(error, "The action could not be moved: the API did not answer.");
+  }
+}
+
 export async function sendTaskAction(clientId: string, id: string): Promise<TaskResult> {
   try {
     const task = await apiFetch<EngineTask>(`/v2/engine/tasks/${id}/send`, { method: "POST", clientId });
