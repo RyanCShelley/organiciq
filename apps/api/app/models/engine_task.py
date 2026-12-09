@@ -31,6 +31,8 @@ class EngineTask(Base):
     client_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("clients.id"), nullable=False)
     #: The month the work is planned for, YYYY-MM.
     month: Mapped[str] = mapped_column(String(7), nullable=False)
+    #: The month it was first planned for, when it was left unfinished and moved to a later one. Kept from the first move, so it always names where it started.
+    moved_from: Mapped[str | None] = mapped_column(String(7), nullable=True)
     #: prescription (a rule fired) | suggestion (unconfirmed until a person confirmed it)
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
     rule_id: Mapped[str] = mapped_column(String(16), nullable=False)

@@ -322,6 +322,8 @@ export type TaskPart = {
 export type EngineTask = {
   id: string;
   month: string;
+  /** The month it was first planned for, when it was left unfinished and moved to a later one. */
+  moved_from?: string | null;
   kind: "prescription" | "suggestion" | "growth_action";
   rule_id: string;
   search: string;
@@ -360,6 +362,10 @@ export type MonthWork = { month: string; actions: number; parts: number; done: n
 
 export type TaskPlan = {
   month: string;
+  /** The earliest month this client has any approved work in. */
+  first_month?: string | null;
+  /** Work approved for an earlier month and never finished. */
+  leftover?: EngineTask[];
   work?: MonthWork;
   tasks: EngineTask[];
   allowance: Allowance;

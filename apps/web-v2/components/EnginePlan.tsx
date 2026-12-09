@@ -1,13 +1,14 @@
 "use client";
 
-import { ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
 
 import {
   checkLiveAction,
   markPartAction,
+  moveTaskAction,
   sendTaskAction,
   taskTextAction,
   updateTaskAction,
@@ -36,7 +37,7 @@ import {
   type TaskPlan,
   type WorkTool,
 } from "@/lib/engine";
-import { monthLabel } from "@/lib/focus";
+import { monthLabel, shiftMonth } from "@/lib/focus";
 
 const STATUS_TONE: Record<string, Tone> = {
   confirmed: "info",
@@ -580,6 +581,44 @@ function TaskDetails({ task, clientId, onChange }: { task: EngineTask; clientId:
   );
 }
 
+type Progress = { state: "done" | "partly" | "not_started"; done: number; total: number };
+
+/** How far an approved action got: shipped (or every part done), some parts done, or nothing done. */
+function progressOf(task: EngineTask): Progress {
+  const parts = task.parts ?? [];
+  const done = parts.filter((p) => p.status === "done").length;
+  if (task.status === "shipped" || (parts.length > 0 && done === parts.length)) return { state: "done", done, total: parts.length };
+  return { state: done > 0 ? "partly" : "not_started", done, total: parts.length };
+}
+
+function ProgressPill({ task }: { task: EngineTask }) {
+  const p = progressOf(task);
+  if (p.state === "done") return <Pill t="lime">Done</Pill>;
+  if (p.state === "partly") return <Pill t="warn">Partly done · {p.done} of {p.total} parts</Pill>;
+  return <Pill t="miss">Not started</Pill>;
+}
+
+/** The last time the live page was read and showed none of the action's changes, for an action nothing is marked done on. */
+function noChangeSeen(task: EngineTask): string | null {
+  if (progressOf(task).state !== "not_started") return null;
+  const reads = (task.parts ?? []).map((p) => p.last_check).filter((c) => c?.result === "not_live").map((c) => c!.at).sort();
+  const last = reads[reads.length - 1];
+  return last ? `Page last read ${formatDay(last)}: no change seen.` : null;
+}
+
+/** A link to the same screen with another month's plan showing (null = the current month). */
+function usePlanHref() {
+  const pathname = usePathname();
+  const params = useSearchParams();
+  return (month: string | null) => {
+    const query = new URLSearchParams(params.toString());
+    if (month) query.set("plan", month);
+    else query.delete("plan");
+    const text = query.toString();
+    return `${pathname}${text ? `?${text}` : ""}#plan`;
+  };
+}
+
 function TaskRow({
   clientId,
   task,
@@ -587,6 +626,7 @@ function TaskRow({
   teamwork,
   rejectionReasons,
   onChange,
+  moveTo = null,
 }: {
   clientId: string;
   task: EngineTask;
@@ -594,6 +634,8 @@ function TaskRow({
   teamwork: TaskPlan["teamwork"];
   rejectionReasons: RejectionReason[];
   onChange: (task: EngineTask) => void;
+  /** Set on an earlier month's plan: the current month, which unfinished work can be moved to. */
+  moveTo?: string | null;
 }) {
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -637,6 +679,7 @@ function TaskRow({
           </div>
           <div className="mt-0.5 truncate pl-5 text-xs text-[#4a5560]" title={task.page}>
             “{task.search}” · {shortPage(task.page)}
+            {task.moved_from ? ` · moved from ${monthLabel(task.moved_from)}` : ""}
           </div>
           {task.status === "shipped" && task.check_on ? (
             <div className="mt-0.5 pl-5 text-xs text-[#7a838c]">
@@ -645,7 +688,10 @@ function TaskRow({
             </div>
           ) : null}
         </div>
-        <Pill t={STATUS_TONE[task.status] ?? "info"}>{task.status}</Pill>
+        <div className="flex flex-wrap items-center justify-end gap-1.5">
+          {moveTo && task.status !== "shipped" ? <ProgressPill task={task} /> : null}
+          <Pill t={STATUS_TONE[task.status] ?? "info"}>{task.status}</Pill>
+        </div>
       </div>
 
       <div className="mt-2.5 flex flex-wrap items-center gap-2 pl-5 text-xs">
@@ -730,6 +776,17 @@ function TaskRow({
           </button>
         ) : null}
 
+        {moveTo && task.status !== "shipped" ? (
+          <button
+            type="button"
+            disabled={pending}
+            onClick={() => run(() => moveTaskAction(clientId, task.id, moveTo))}
+            className="cursor-pointer font-semibold text-[#00857b] hover:underline disabled:opacity-50"
+          >
+            Move to {monthLabel(moveTo).split(" ")[0]}
+          </button>
+        ) : null}
+
         <button
           type="button"
           disabled={pending}
@@ -771,7 +828,7 @@ function TaskRow({
 }
 
 /** The month's work by the tool that does it: what is open, what is done, and what the page has been seen to show. */
-function ByTool({ work }: { work: MonthWork }) {
+function ByTool({ work, past }: { work: MonthWork; past: boolean }) {
   const { clientSlug } = useParams<{ clientSlug: string }>();
   const href = (t: WorkTool, i: WorkTool["items"][number]) =>
     t.path && t.param
@@ -779,7 +836,7 @@ function ByTool({ work }: { work: MonthWork }) {
       : null;
   return (
     <div className="mt-5 border-t border-[#ececec] pt-4">
-      <h3 className="font-[var(--font-heading)] text-sm font-bold text-[#0a0c0f]">This month&apos;s work, by tool</h3>
+      <h3 className="font-[var(--font-heading)] text-sm font-bold text-[#0a0c0f]">{past ? `${monthLabel(work.month)}: the work, by tool` : "This month\u2019s work, by tool"}</h3>
       <p className="mt-1 text-xs text-[#4a5560]">
         {work.done} of {work.parts} parts done{work.seen_live ? `, ${work.seen_live} seen live on the page` : ""}. See them measured in{" "}
         <Link href={`/${clientSlug}/annotations`} className="font-semibold text-[#00857b] hover:underline">
@@ -823,9 +880,177 @@ function ByTool({ work }: { work: MonthWork }) {
   );
 }
 
+/** Work approved for an earlier month and never finished, shown on the current plan so it is moved here or dropped, not lost. */
+function Leftover({
+  clientId,
+  initial,
+  workMonth,
+  rejectionReasons,
+  onMoved,
+}: {
+  clientId: string;
+  initial: EngineTask[];
+  workMonth: string;
+  rejectionReasons: RejectionReason[];
+  onMoved: (task: EngineTask) => void;
+}) {
+  const planHref = usePlanHref();
+  const [items, setItems] = useState<EngineTask[]>(initial);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [droppingId, setDroppingId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  if (items.length === 0) return null;
+
+  const months = [...new Set(items.map((t) => t.month))];
+  const thisMonth = monthLabel(workMonth).split(" ")[0];
+
+  async function settle(task: EngineTask, action: () => Promise<{ ok: true; value: EngineTask } | { ok: false; error: string }>, moved: boolean) {
+    setBusyId(task.id);
+    setError(null);
+    const result = await action();
+    setBusyId(null);
+    if (!result.ok) return setError(result.error);
+    setItems((current) => current.filter((t) => t.id !== task.id));
+    setDroppingId(null);
+    if (moved) onMoved(result.value);
+  }
+
+  return (
+    <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3.5">
+      <h3 className="font-[var(--font-heading)] text-sm font-bold text-[#0a0c0f]">
+        Left over from {months.length === 1 ? monthLabel(months[0]) : "earlier months"} ({items.length})
+      </h3>
+      <p className="mt-0.5 text-xs text-[#4a5560]">
+        Approved before {thisMonth} and not finished. Move each one to {thisMonth}, where it counts toward this month&apos;s growth actions, or drop it.
+      </p>
+      {error ? (
+        <p role="alert" className="mt-2 rounded-[10px] px-3 py-2 text-xs" style={toneStyle("miss")}>
+          {error}
+        </p>
+      ) : null}
+      <ul className="mt-2 divide-y divide-amber-200 text-sm">
+        {items.map((t) => {
+          const note = noChangeSeen(t);
+          const busy = busyId === t.id;
+          return (
+            <li key={t.id} className="py-2.5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5 font-semibold text-[#0a0c0f]">
+                    {t.title}
+                    <ProgressPill task={t} />
+                  </div>
+                  <div className="mt-0.5 truncate text-xs text-[#4a5560]" title={t.page}>
+                    “{t.search}” · {shortPage(t.page)} · approved for{" "}
+                    <Link href={planHref(t.month)} className="font-semibold text-[#00857b] hover:underline">
+                      {monthLabel(t.month)}
+                    </Link>
+                  </div>
+                  {note ? <div className="mt-0.5 text-xs text-[#4a5560]">{note}</div> : null}
+                </div>
+                <div className="flex flex-wrap items-center gap-3 text-xs">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => settle(t, () => moveTaskAction(clientId, t.id, workMonth), true)}
+                    className="cursor-pointer rounded-full bg-[#00a99d] px-3.5 py-1 font-semibold text-white hover:bg-[#008077] disabled:opacity-50"
+                  >
+                    {busy && droppingId !== t.id ? "Moving…" : `Move to ${thisMonth}`}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setDroppingId((id) => (id === t.id ? null : t.id))}
+                    className="cursor-pointer font-semibold text-[oklch(0.48_0.17_25)] hover:underline disabled:opacity-50"
+                  >
+                    {droppingId === t.id ? "Cancel" : "Drop"}
+                  </button>
+                </div>
+              </div>
+              {droppingId === t.id ? (
+                <div className="mt-2.5">
+                  <RejectForm
+                    reasons={rejectionReasons}
+                    busy={busy}
+                    allowDropWithoutReason
+                    onCancel={() => setDroppingId(null)}
+                    onSubmit={(payload) =>
+                      settle(
+                        t,
+                        () =>
+                          updateTaskAction(clientId, t.id, {
+                            status: payload.status,
+                            ...(payload.rejection_reason ? { rejection_reason: payload.rejection_reason } : {}),
+                            ...(payload.rejection_note ? { rejection_note: payload.rejection_note } : {}),
+                          }),
+                        false,
+                      )
+                    }
+                  />
+                </div>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+/** An earlier month's plan. It keeps its own copy of that month's actions; one moved to the current month leaves it and is handed up. */
+export function PastPlan({
+  clientId,
+  plan,
+  workMonth,
+  team,
+  onMoved,
+  rejectionReasons = REJECTION_REASONS,
+  styleNotes,
+}: {
+  clientId: string;
+  plan: TaskPlan;
+  workMonth: string;
+  team: { email: string; name: string | null }[];
+  onMoved: (task: EngineTask) => void;
+  rejectionReasons?: RejectionReason[];
+  styleNotes?: string | null;
+}) {
+  const [tasks, setTasks] = useState<EngineTask[]>(plan.tasks);
+  const used = new Set(tasks.filter((t) => t.status !== "dropped" && t.status !== "rejected").map((t) => t.page)).size;
+  const monthly = plan.allowance.monthly;
+
+  function change(task: EngineTask) {
+    if (task.month !== plan.month) {
+      setTasks((current) => current.filter((t) => t.id !== task.id));
+      onMoved(task);
+    } else setTasks((current) => current.map((t) => (t.id === task.id ? task : t)));
+  }
+
+  return (
+    <EnginePlan
+      clientId={clientId}
+      month={plan.month}
+      workMonth={workMonth}
+      firstMonth={plan.first_month ?? null}
+      leftover={[]}
+      tasks={tasks}
+      allowance={{ monthly, used, over: monthly != null && used > monthly }}
+      teamwork={plan.teamwork}
+      work={plan.work ?? null}
+      team={team}
+      onTaskChange={change}
+      rejectionReasons={rejectionReasons}
+      styleNotes={styleNotes}
+    />
+  );
+}
+
 export function EnginePlan({
   clientId,
   month,
+  workMonth,
+  firstMonth,
+  leftover,
   tasks,
   allowance,
   teamwork,
@@ -836,7 +1061,14 @@ export function EnginePlan({
   styleNotes,
 }: {
   clientId: string;
+  /** The month whose plan is showing. */
   month: string;
+  /** The current month: the one new work is approved for. */
+  workMonth: string;
+  /** The earliest month with any approved work, so the switcher knows where to stop. */
+  firstMonth: string | null;
+  /** Unfinished work from earlier months, shown on the current month's plan. */
+  leftover: EngineTask[];
   tasks: EngineTask[];
   allowance: Allowance;
   teamwork: TaskPlan["teamwork"];
@@ -847,7 +1079,12 @@ export function EnginePlan({
   styleNotes?: string | null;
 }) {
   const { clientSlug } = useParams<{ clientSlug: string }>();
+  const planHref = usePlanHref();
+  const past = month < workMonth;
+  const hasEarlier = firstMonth != null && firstMonth < month;
   const live = tasks.filter((t) => t.status !== "dropped" && t.status !== "rejected");
+  const tally = { done: 0, partly: 0, not_started: 0 };
+  for (const t of live) tally[progressOf(t).state] += 1;
   const inactive = tasks.filter((t) => t.status === "rejected" || t.status === "dropped");
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
@@ -877,8 +1114,43 @@ export function EnginePlan({
     <div className="mb-6 rounded-xl border border-[#ececec] bg-white p-5">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div>
-          <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#7a838c]">Monthly plan</span>
-          <h2 className="font-[var(--font-heading)] text-lg font-bold text-[#0a0c0f]">Plan for {monthLabel(month)}</h2>
+          <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#7a838c]">
+            Monthly plan{past ? " · past month" : ""}
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {hasEarlier ? (
+              <Link
+                href={planHref(shiftMonth(month, -1))}
+                aria-label={`Previous month: ${monthLabel(shiftMonth(month, -1))}`}
+                className="rounded-full border border-[#d3d7d9] bg-white p-1 text-[#223540] hover:bg-[#eef8f7]"
+              >
+                <ChevronLeft size={16} aria-hidden />
+              </Link>
+            ) : (
+              <span aria-hidden className="rounded-full border border-[#ececec] p-1 text-[#c5cacd]">
+                <ChevronLeft size={16} />
+              </span>
+            )}
+            <h2 className="font-[var(--font-heading)] text-lg font-bold text-[#0a0c0f]">Plan for {monthLabel(month)}</h2>
+            {past ? (
+              <Link
+                href={planHref(shiftMonth(month, 1) === workMonth ? null : shiftMonth(month, 1))}
+                aria-label={`Next month: ${monthLabel(shiftMonth(month, 1))}`}
+                className="rounded-full border border-[#d3d7d9] bg-white p-1 text-[#223540] hover:bg-[#eef8f7]"
+              >
+                <ChevronRight size={16} aria-hidden />
+              </Link>
+            ) : (
+              <span aria-hidden className="rounded-full border border-[#ececec] p-1 text-[#c5cacd]">
+                <ChevronRight size={16} />
+              </span>
+            )}
+            {past ? (
+              <Link href={planHref(null)} className="ml-1 text-xs font-semibold text-[#00857b] hover:underline">
+                This month
+              </Link>
+            ) : null}
+          </div>
         </div>
         {allowance.monthly != null ? (
           <span
@@ -903,6 +1175,32 @@ export function EnginePlan({
         </div>
       ) : null}
 
+      {live.length > 0 ? (
+        <p className="mt-2 text-sm text-[#4a5560]">
+          <strong className="text-[#0a0c0f]">
+            {live.length} action{live.length === 1 ? "" : "s"} approved
+          </strong>{" "}
+          · {tally.done} done · {tally.partly} partly done · {tally.not_started} not started
+        </p>
+      ) : null}
+
+      {past ? (
+        <p className="mt-1 text-xs text-[#7a838c]">
+          This is what was approved for {monthLabel(month)}. New work is approved for {monthLabel(workMonth)}; a part finished late can still
+          be marked done here.
+        </p>
+      ) : (
+        <Leftover
+          // A fresh read of the plan starts the list again, so it shows what is saved.
+          key={leftover.map((t) => `${t.id}:${progressOf(t).done}`).join(",")}
+          clientId={clientId}
+          initial={leftover}
+          workMonth={workMonth}
+          rejectionReasons={rejectionReasons}
+          onMoved={onTaskChange}
+        />
+      )}
+
       {clientSlug ? (
         <div className="mt-3">
           <StyleNotesBanner styleNotes={styleNotes} clientSlug={clientSlug} compact />
@@ -911,7 +1209,9 @@ export function EnginePlan({
 
       {live.length === 0 ? (
         <p className="mt-3 text-sm text-[#4a5560]">
-          Nothing confirmed yet. Diagnose a page above and confirm what you want done: it becomes a task here, and from here it goes to Teamwork.
+          {past
+            ? `Nothing was approved for ${monthLabel(month)}.`
+            : "Nothing confirmed yet. Diagnose a page above and confirm what you want done: it becomes a task here, and from here it goes to Teamwork."}
         </p>
       ) : (
         <ul className="mt-3 divide-y divide-[#f1f2f3] text-sm">
@@ -924,6 +1224,7 @@ export function EnginePlan({
               teamwork={teamwork}
               rejectionReasons={rejectionReasons}
               onChange={onTaskChange}
+              moveTo={past ? workMonth : null}
             />
           ))}
         </ul>
@@ -978,7 +1279,7 @@ export function EnginePlan({
         </div>
       ) : null}
 
-      {work && work.parts > 0 ? <ByTool work={work} /> : null}
+      {work && work.parts > 0 ? <ByTool work={work} past={past} /> : null}
     </div>
   );
 }

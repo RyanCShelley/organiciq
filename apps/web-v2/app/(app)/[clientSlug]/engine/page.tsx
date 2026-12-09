@@ -26,19 +26,24 @@ export default async function EnginePage({
   searchParams,
 }: {
   params: Promise<{ clientSlug: string }>;
-  searchParams: Promise<{ bucket?: string; show?: string; term?: string }>;
+  searchParams: Promise<{ bucket?: string; show?: string; term?: string; plan?: string }>;
 }) {
   const { clientSlug } = await params;
-  const { bucket: requestedBucket, show, term } = await searchParams;
+  const { bucket: requestedBucket, show, term, plan: requestedPlan } = await searchParams;
   const client = await findClient(clientSlug);
   if (!client) notFound();
 
   const month = lastCompleteMonth();
   const workMonth = currentMonth();
-  const [focus, watchlist, plan, team, rejectionReasons] = await Promise.all([
+  // ?plan=YYYY-MM shows an earlier month's plan. New work is still approved for the current month, so its plan is always loaded too.
+  const pastMonth = requestedPlan && /^\d{4}-(0[1-9]|1[0-2])$/.test(requestedPlan) && requestedPlan < workMonth ? requestedPlan : null;
+  const [focus, watchlist, plan, pastPlan, team, rejectionReasons] = await Promise.all([
     apiFetch<ClientFocus | null>(`/v2/focus/${workMonth}`, { clientId: client.id }),
     apiFetch<Watchlist>("/v2/watchlist", { clientId: client.id }),
     apiFetch<TaskPlan>(`/v2/engine/tasks?month=${workMonth}`, { clientId: client.id }).catch(() => EMPTY_PLAN),
+    pastMonth
+      ? apiFetch<TaskPlan>(`/v2/engine/tasks?month=${pastMonth}`, { clientId: client.id }).catch(() => ({ ...EMPTY_PLAN, month: pastMonth }))
+      : Promise.resolve(null),
     // Who can be assigned: everyone in Teamwork. If Teamwork cannot be reached, fall back to the client's team (admins only).
     apiFetch<{ email: string; name: string | null }[]>("/v2/engine/tasks/people", { clientId: client.id }).then((rows) =>
       rows.length > 0 ? rows : Promise.reject(new Error("empty")),
@@ -107,6 +112,7 @@ export default async function EnginePage({
       leads={leads}
       overview={overview}
       plan={plan}
+      pastPlan={pastPlan}
       team={team}
       error={error}
       rejectionReasons={rejectionReasons}

@@ -11,7 +11,7 @@ import {
   rejectTaskAction,
 } from "@/app/(app)/[clientSlug]/engine/actions";
 import { saveFocusAction } from "@/app/(app)/[clientSlug]/focus/actions";
-import { EnginePlan } from "@/components/EnginePlan";
+import { EnginePlan, PastPlan } from "@/components/EnginePlan";
 import { EngineWorkbench } from "@/components/EngineWorkbench";
 import { GrowthActionPlanner } from "@/components/GrowthActionPlanner";
 import { ChecklistPanel } from "@/components/diagnose/ChecklistPanel";
@@ -226,6 +226,7 @@ export function EngineScreen({
   leads,
   overview,
   plan,
+  pastPlan,
   team,
   error,
   rejectionReasons,
@@ -242,6 +243,8 @@ export function EngineScreen({
   leads: LeadsCandidates | null;
   overview: EngineOverview;
   plan: TaskPlan;
+  /** An earlier month's plan, when one is being looked at. */
+  pastPlan?: TaskPlan | null;
   team: { email: string; name: string | null }[];
   error: string | null;
   rejectionReasons?: RejectionReason[];
@@ -992,18 +995,35 @@ export function EngineScreen({
       ) : null}
 
       <div id="plan" className="mt-8 scroll-mt-4">
-        <EnginePlan
-          clientId={client.id}
-          month={workMonth}
-          tasks={tasks}
-          allowance={allowance}
-          teamwork={plan.teamwork}
-          work={plan.work ?? null}
-          team={team}
-          onTaskChange={upsertTask}
-          rejectionReasons={reasons}
-          styleNotes={client.style_notes ?? null}
-        />
+        {pastPlan ? (
+          <PastPlan
+            // A fresh read of the month starts it again, so what is shown is what is saved.
+            key={`${pastPlan.month}:${pastPlan.tasks.map((t) => t.id).join(",")}`}
+            clientId={client.id}
+            plan={pastPlan}
+            workMonth={workMonth}
+            team={team}
+            onMoved={upsertTask}
+            rejectionReasons={reasons}
+            styleNotes={client.style_notes ?? null}
+          />
+        ) : (
+          <EnginePlan
+            clientId={client.id}
+            month={workMonth}
+            workMonth={workMonth}
+            firstMonth={plan.first_month ?? null}
+            leftover={plan.leftover ?? []}
+            tasks={tasks}
+            allowance={allowance}
+            teamwork={plan.teamwork}
+            work={plan.work ?? null}
+            team={team}
+            onTaskChange={upsertTask}
+            rejectionReasons={reasons}
+            styleNotes={client.style_notes ?? null}
+          />
+        )}
       </div>
     </section>
   );

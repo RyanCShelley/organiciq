@@ -35,6 +35,8 @@ from app.services.plan_allowances import resolve_plan_allowances
 router = APIRouter(prefix="/v2/engine/tasks", tags=["v2 engine tasks"])
 
 COUNTED = ("confirmed", "sent", "shipped")
+#: Approved and not finished: neither shipped nor set aside.
+UNFINISHED = ("confirmed", "sent")
 
 
 class PartIn(BaseModel):
@@ -112,6 +114,7 @@ def _out(task: EngineTask) -> dict:
     return {
         "id": str(task.id),
         "month": task.month,
+        "moved_from": task.moved_from,
         "kind": task.kind,
         "rule_id": task.rule_id,
         "search": task.search,
@@ -236,8 +239,18 @@ def list_tasks(
         .all()
     )
     used = _pages_used(rows)
+    # Work approved for an earlier month and never finished. It is listed with the month asked for, so it cannot drop out of sight when the month turns.
+    leftover = (
+        db.query(EngineTask)
+        .filter(EngineTask.client_id == client.id, EngineTask.month < month, EngineTask.status.in_(UNFINISHED))
+        .order_by(EngineTask.month, EngineTask.confirmed_at)
+        .all()
+    )
+    first_month = db.query(func.min(EngineTask.month)).filter(EngineTask.client_id == client.id).scalar()
     return {
         "month": month,
+        "first_month": first_month,
+        "leftover": [_out(r) for r in leftover],
         "tasks": [_out(r) for r in rows],
         "allowance": _allowance(client, used),
         "teamwork": {"configured": teamwork.configured(), "tasklist_id": client.teamwork_tasklist_id},
@@ -498,6 +511,39 @@ def update_task(
             else:
                 part_done.sync_annotations(db, client, task, user.email)
                 part_done._settle(db, client, task)
+    db.commit()
+    db.refresh(task)
+    return _out(task)
+
+
+class TaskMove(BaseModel):
+    month: str
+
+
+@router.post("/{task_id}/move")
+def move_task(
+    task_id: UUID,
+    payload: TaskMove,
+    client: Annotated[Client, Depends(require_client)],
+    _: Annotated[AuthUser, Depends(require_sma_staff)],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict:
+    """Move an unfinished action to a later month's plan. It keeps its parts, its Teamwork task and what is already done, and counts toward the month it moves to."""
+    month = _month(payload.month)
+    task = _get(db, client, task_id, lock=True)
+    if task.month == month:
+        return _out(task)
+    if month < task.month:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="An action can only be moved to a later month.")
+    if task.status not in UNFINISHED:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"This action is {task.status}, so there is nothing left to move.")
+    if _find_task(db, client, month, task.rule_id, task.search, task.page_url) is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"The same action for this page and search is already on the {month} plan. Drop this one instead.",
+        )
+    task.moved_from = task.moved_from or task.month
+    task.month = month
     db.commit()
     db.refresh(task)
     return _out(task)
