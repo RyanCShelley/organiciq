@@ -364,6 +364,13 @@ function PageDetailPane({
               {items.length} {items.length === 1 ? "thing" : "things"} to fix on this page. The same fixes as the By fix view, filtered to this one address.
             </p>
           </div>
+          <Link
+            href={`/${clientSlug}/quick-audits?page=${encodeURIComponent(page.url)}&check=1`}
+            title="Read this one page again now in Quick audits, without crawling the site"
+            className="flex-none rounded-full border border-[#d3d7d9] bg-white px-4 py-2 text-[13px] font-semibold text-[#223540] transition-colors hover:bg-[#e6f7f5]"
+          >
+            Check this page now
+          </Link>
           <button
             type="button"
             onClick={onSendPage}

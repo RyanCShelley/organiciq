@@ -100,4 +100,7 @@ export type ScPage = {
   score: number;
   existing: string[];
   reports: { audit?: ScReport; markup?: ScReport };
+  /** Whether the site crawl holds this page, and if not, the date a single live check read it (null = never read). */
+  in_crawl?: boolean;
+  live_check?: string | null;
 };

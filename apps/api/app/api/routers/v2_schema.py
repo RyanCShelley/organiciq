@@ -98,6 +98,8 @@ def page(
         "missing_recommended": audit["missing_recommended"], "corrections": audit["corrections"], "score": audit["score"],
         "existing": [json.dumps(b, indent=2, ensure_ascii=False)[:6000] for b in stored["blocks"][:3]],
         "reports": schema_pages.latest_reports(db, client, url),
+        # Where the markup above was read from: the site crawl, or a single live check of a page the crawl has not seen (its date), or neither.
+        "in_crawl": stored["in_crawl"], "live_check": stored["live_check"],
     }
 
 
