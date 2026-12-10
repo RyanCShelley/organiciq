@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import httpx
+import pytest
+
 from app.integrations import teamwork
 from app.models.annotation import Annotation
 from app.models.engine_task import EngineTask
@@ -111,3 +114,85 @@ def test_the_check_route_asks_teamwork_then_the_page(client, db, client_a, admin
     monkeypatch.setattr(pd, "_fetch", page(title="A brand new title"))
     res = client.post(f"/v2/engine/tasks/{task['id']}/check", headers=h).json()
     assert res["check"]["teamwork"]["marked"] == 1 and res["task"]["parts"][0]["status"] == "done" and res["task"]["parts"][0]["verified_how"] and res["task"]["parts"][0]["done_how"]
+
+
+def gone(monkeypatch, missing: set[str]):
+    monkeypatch.setattr(teamwork, "configured", lambda: True)
+
+    def status(tid, **_):
+        if tid in missing:
+            raise teamwork.TeamworkGone("Teamwork no longer has that task.")
+        return teamwork.TaskStatus(False, None, None)
+
+    monkeypatch.setattr(teamwork, "task_status", status)
+
+
+def test_a_task_in_the_teamwork_trash_counts_as_gone():
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json={"task": {"id": 900, "status": "deleted"}}))
+    with pytest.raises(teamwork.TeamworkGone):
+        teamwork.task_status("900", config=teamwork.TeamworkConfig(site="sma", token="t"), client=httpx.Client(transport=transport))
+    transport = httpx.MockTransport(lambda request: httpx.Response(404))
+    with pytest.raises(teamwork.TeamworkGone):
+        teamwork.task_status("900", config=teamwork.TeamworkConfig(site="sma", token="t"), client=httpx.Client(transport=transport))
+
+
+def test_a_task_deleted_in_teamwork_is_marked_removed_and_can_be_sent_again(client, db, client_a, admin_user, monkeypatch):
+    h, task = sent(client, db, client_a, admin_user)
+    gone(monkeypatch, {"900"})
+    out = teamwork_sync.sync_task(db, client_a, db.query(EngineTask).one())
+    assert out["removed"] is True and out["error"] is None
+    listed = client.get("/v2/engine/tasks?month=" + task["month"], headers=h).json()["tasks"][0]
+    assert listed["teamwork_removed"] is True and listed["teamwork_task_id"] == "900"  # kept until it is sent again
+
+    client_a.teamwork_tasklist_id = "555"
+    db.commit()
+    made: list[str] = []
+    monkeypatch.setattr(teamwork, "list_people", lambda **_: [])
+    monkeypatch.setattr(teamwork, "create_task", lambda **_: {"id": 901, "url": "https://sma.teamwork.com/app/tasks/901"})
+    monkeypatch.setattr(teamwork, "create_subtask", lambda **kw: made.append(kw["name"]) or {"id": str(3000 + len(made)), "url": ""})
+    again = client.post(f"/v2/engine/tasks/{task['id']}/send", headers=h).json()
+    assert again["teamwork_task_id"] == "901" and again["teamwork_removed"] is False
+    assert again["teamwork_subtasks"] == len(made) == len(PARTS) and again["teamwork_subtasks_missing"] == 0
+    assert "900" not in str(reload(db, task["id"]).teamwork_subtasks)
+
+
+def test_sending_again_skips_a_part_that_is_already_done(client, db, client_a, admin_user, monkeypatch):
+    h, task = sent(client, db, client_a, admin_user)
+    client.patch(f"/v2/engine/tasks/{task['id']}/parts/0", json={"done": True}, headers=h)
+    gone(monkeypatch, {"900"})
+    assert teamwork_sync.sync_task(db, client_a, reload(db, task["id"]))["removed"] is True
+    client_a.teamwork_tasklist_id = "555"
+    db.commit()
+    made: list[str] = []
+    monkeypatch.setattr(teamwork, "list_people", lambda **_: [])
+    monkeypatch.setattr(teamwork, "create_task", lambda **_: {"id": 901, "url": "https://sma.teamwork.com/app/tasks/901"})
+    monkeypatch.setattr(teamwork, "create_subtask", lambda **kw: made.append(kw["name"]) or {"id": str(3000 + len(made)), "url": ""})
+    again = client.post(f"/v2/engine/tasks/{task['id']}/send", headers=h).json()
+    assert len(made) == 1 and PARTS[1]["name"] in made[0] and again["teamwork_subtasks_missing"] == 0
+
+
+def test_one_subtask_deleted_in_teamwork_is_the_only_one_made_again(client, db, client_a, admin_user, monkeypatch):
+    h, task = sent(client, db, client_a, admin_user)
+    gone(monkeypatch, {"1001"})
+    out = teamwork_sync.sync_task(db, client_a, db.query(EngineTask).one())
+    assert out["removed"] is False and out["subtasks_removed"] == 1
+    row = reload(db, task["id"])
+    assert row.teamwork_subtasks == {"part-1": "1000"} and row.teamwork_removed_at is None
+    listed = client.get("/v2/engine/tasks?month=" + task["month"], headers=h).json()["tasks"][0]
+    assert listed["teamwork_subtasks_missing"] == 1 and listed["teamwork_removed"] is False
+
+    made: list[str] = []
+    monkeypatch.setattr(teamwork, "list_people", lambda **_: [])
+    monkeypatch.setattr(teamwork, "create_task", lambda **_: pytest.fail("the parent task is still there"))
+    monkeypatch.setattr(teamwork, "create_subtask", lambda **kw: made.append(kw["name"]) or {"id": "3001", "url": ""})
+    again = client.post(f"/v2/engine/tasks/{task['id']}/send", headers=h).json()
+    assert len(made) == 1 and PARTS[1]["name"] in made[0] and again["teamwork_task_id"] == "900" and again["teamwork_subtasks_missing"] == 0
+
+
+def test_a_finished_task_is_not_asked_about_in_teamwork(client, db, client_a, admin_user, monkeypatch):
+    h, task = sent(client, db, client_a, admin_user)
+    for i in range(len(PARTS)):
+        client.patch(f"/v2/engine/tasks/{task['id']}/parts/{i}", json={"done": True}, headers=h)
+    monkeypatch.setattr(teamwork, "configured", lambda: True)
+    monkeypatch.setattr(teamwork, "task_status", lambda tid, **_: pytest.fail("nothing is open, so Teamwork is not asked"))
+    assert teamwork_sync.sync_task(db, client_a, reload(db, task["id"]))["removed"] is False

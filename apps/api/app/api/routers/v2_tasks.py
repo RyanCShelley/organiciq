@@ -111,6 +111,21 @@ def _validate_rejection_reason(reason: str | None) -> str | None:
     return key
 
 
+def _subs(task: EngineTask) -> list[teamwork_subtasks.Sub]:
+    """The subtasks this task should have in Teamwork. A part already done gets none, unless its subtask is there already."""
+    subs = teamwork_subtasks.from_steps(task.steps or [], growth=task.kind == "growth_action")[: teamwork_subtasks.MAX_SUBTASKS]
+    if task.kind != "growth_action":
+        return subs
+    made = task.teamwork_subtasks or {}
+    done = {f"part-{i + 1}" for i, part in enumerate(task.parts or []) if part.get("status") == "done"}
+    return [sub for sub in subs if sub.key in made or sub.key not in done]
+
+
+def _subs_missing(task: EngineTask) -> int:
+    made = task.teamwork_subtasks or {}
+    return sum(1 for sub in _subs(task) if sub.key not in made)
+
+
 def _out(task: EngineTask) -> dict:
     return {
         "id": str(task.id),
@@ -136,6 +151,8 @@ def _out(task: EngineTask) -> dict:
         "teamwork_task_id": task.teamwork_task_id,
         "teamwork_task_url": task.teamwork_task_url,
         "teamwork_subtasks": len(task.teamwork_subtasks or {}),
+        "teamwork_removed": bool(task.teamwork_removed_at),
+        "teamwork_subtasks_missing": _subs_missing(task) if task.teamwork_task_id and not task.teamwork_removed_at else 0,
         "shipped_at": task.shipped_at.isoformat() if task.shipped_at else None,
         "check_on": task.check_on.isoformat() if task.check_on else None,
         "rejection_reason": task.rejection_reason,
@@ -629,12 +646,14 @@ def send_task(
     db: Annotated[Session, Depends(get_db)],
 ) -> dict:
     """Push the task to the client's Teamwork tasklist, with a subtask for each of its steps. Idempotent: a second press returns the first task
-    and makes only the subtasks that are missing."""
+    and makes only the subtasks that are missing. A task found deleted in Teamwork is made again from scratch."""
     task = _get(db, client, task_id, lock=True)
     if task.status in INACTIVE_STATUSES:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This task was dropped or rejected. Confirm it again first.")
-    subs = teamwork_subtasks.from_steps(task.steps or [], growth=task.kind == "growth_action")
-    if task.teamwork_task_id and len(task.teamwork_subtasks or {}) >= min(len(subs), teamwork_subtasks.MAX_SUBTASKS):
+    if task.teamwork_removed_at:  # forget the deleted task; a failed send rolls this back, so it still reads as removed
+        task.teamwork_task_id, task.teamwork_task_url, task.teamwork_subtasks, task.teamwork_removed_at = None, None, {}, None
+    subs = _subs(task)
+    if task.teamwork_task_id and _subs_missing(task) == 0:
         return _out(task)
     if not teamwork.configured():
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Teamwork is not set up on this install, so the task can be copied but not sent.")

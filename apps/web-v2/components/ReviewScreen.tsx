@@ -258,13 +258,58 @@ function ShippedWork({ rows }: { rows: ShippedResult[] }) {
 
 
 const PLATFORM_ORDER = ["ChatGPT", "Claude", "Gemini", "Perplexity"];
+const PLATFORM_ICON: Record<string, string> = {
+  ChatGPT: "/icons/engines/chatgpt.svg",
+  Claude: "/icons/engines/claude.svg",
+  Gemini: "/icons/engines/gemini.svg",
+  Perplexity: "/icons/engines/perplexity.png",
+};
+type AiState = "cited" | "named" | "none" | "unasked";
+const AI_STATE_LABEL: Record<AiState, string> = { cited: "cited the site", named: "named the brand only", none: "did not show it", unasked: "not asked" };
+const AI_STATE_STYLE: Record<AiState, string> = {
+  cited: "ring-2 ring-green-600",
+  named: "ring-2 ring-amber-500",
+  none: "opacity-25 grayscale",
+  unasked: "opacity-25 grayscale",
+};
 type Filter = "all" | "showing" | "not" | "page1" | "ai";
+
+/** One AI platform's logo: green ring cited the site, amber ring named the brand only, faded did not show it. */
+function AiLogo({ platform, state }: { platform: string; state: AiState }) {
+  return (
+    <span
+      role="img"
+      aria-label={`${platform}: ${AI_STATE_LABEL[state]}`}
+      title={`${platform}: ${AI_STATE_LABEL[state]}`}
+      className={`inline-flex h-5 w-5 flex-none items-center justify-center rounded-full bg-white ${AI_STATE_STYLE[state]}`}
+    >
+      <img src={PLATFORM_ICON[platform]} alt="" className="h-3.5 w-3.5 object-contain" />
+    </span>
+  );
+}
+
+/** A count that goes quiet at zero, so the terms with real numbers stand out. */
+function Count({ value }: { value: number | null | undefined }) {
+  return <span className={`tabular-nums ${value ? "" : "text-[var(--text-tertiary)]"}`}>{num(value)}</span>;
+}
+
+function EngineHead({ logo, name }: { logo: string; name: string }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs font-semibold normal-case text-[var(--text-primary)]">
+      <img src={logo} alt="" className="h-4 w-4 object-contain" />
+      {name}
+    </span>
+  );
+}
 
 /** The watchlist in Google, Bing and the AI platforms: one line per term, no sideways scrolling. */
 function VisibilityPanel({ visibility, prior, href }: { visibility: Visibility; prior: string; href: string }) {
   const [filter, setFilter] = useState<Filter>("all");
   const all = visibility.buckets.flatMap((b) => b.terms);
-  const showing = (t: VisibilityTerm) => (t.google.impressions.current ?? 0) > 0;
+  const bing = visibility.bing.has_data;
+  const inGoogle = (t: VisibilityTerm) => (t.google.impressions.current ?? 0) > 0;
+  const inBing = (t: VisibilityTerm) => (t.bing.impressions.current ?? 0) > 0;
+  const showing = (t: VisibilityTerm) => inGoogle(t) || inBing(t);
   const pageOne = (t: VisibilityTerm) => t.status.startsWith("Top 3") || t.status.startsWith("Page 1");
   const aiCited = (t: VisibilityTerm) => (t.ai?.cited ?? 0) > 0;
   const keep: Record<Filter, (t: VisibilityTerm) => boolean> = {
@@ -281,7 +326,14 @@ function VisibilityPanel({ visibility, prior, href }: { visibility: Visibility; 
     ["page1", "Page one", all.filter(pageOne).length],
     ["ai", "AI cited", all.filter(aiCited).length],
   ];
-  const bing = visibility.bing.has_data;
+  const tiles: [string, number][] = [
+    ["Showing in Google", all.filter(inGoogle).length],
+    ...(bing ? ([["Showing in Bing", all.filter(inBing).length]] as [string, number][]) : []),
+    ["On page one", all.filter(pageOne).length],
+    ["Cited by AI", all.filter(aiCited).length],
+  ];
+  const columns = bing ? 10 : 7;
+  const group = "border-l border-[var(--border)]";
   return (
     <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -292,6 +344,17 @@ function VisibilityPanel({ visibility, prior, href }: { visibility: Visibility; 
       {!visibility.has_google_data ? (
         <p className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">No Search Console data for these terms yet, so nothing is shown for Google.</p>
       ) : null}
+
+      <dl className={`mt-4 grid grid-cols-2 gap-3 ${bing ? "sm:grid-cols-4" : "sm:grid-cols-3"}`}>
+        {tiles.map(([label, n]) => (
+          <div key={label} className="rounded-lg border border-[var(--border)] px-4 py-3">
+            <dt className="text-xs text-[var(--text-secondary)]">{label}</dt>
+            <dd className="mt-0.5 text-xl font-semibold tabular-nums">
+              {n} <span className="text-xs font-normal text-[var(--text-tertiary)]">of {all.length}</span>
+            </dd>
+          </div>
+        ))}
+      </dl>
 
       <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label="Filter terms">
         {chips.map(([id, label, n]) => (
@@ -308,26 +371,50 @@ function VisibilityPanel({ visibility, prior, href }: { visibility: Visibility; 
       </div>
 
       <table className="mt-3 w-full table-fixed text-left text-sm">
-        <colgroup>
-          <col style={{ width: "25%" }} />
-          <col style={{ width: "9%" }} />
-          <col style={{ width: "15%" }} />
-          <col style={{ width: "11%" }} />
-          <col style={{ width: "7%" }} />
-          {bing ? <col style={{ width: "11%" }} /> : null}
-          <col style={{ width: "9%" }} />
-          <col style={{ width: "13%" }} />
-        </colgroup>
+        {bing ? (
+          <colgroup>
+            <col style={{ width: "21%" }} />
+            <col style={{ width: "7%" }} />
+            <col style={{ width: "12%" }} />
+            <col style={{ width: "10%" }} />
+            <col style={{ width: "6%" }} />
+            <col style={{ width: "6%" }} />
+            <col style={{ width: "7%" }} />
+            <col style={{ width: "6%" }} />
+            <col style={{ width: "11%" }} />
+            <col style={{ width: "14%" }} />
+          </colgroup>
+        ) : (
+          <colgroup>
+            <col style={{ width: "27%" }} />
+            <col style={{ width: "9%" }} />
+            <col style={{ width: "15%" }} />
+            <col style={{ width: "12%" }} />
+            <col style={{ width: "8%" }} />
+            <col style={{ width: "14%" }} />
+            <col style={{ width: "15%" }} />
+          </colgroup>
+        )}
         <thead className="text-[0.65rem] uppercase text-[var(--text-tertiary)]">
           <tr>
-            <th className="py-1 pr-2 font-medium">Term</th>
-            <th className="px-1 py-1 text-right font-medium">Volume</th>
-            <th className="px-1 py-1 text-right font-medium">Google impr.</th>
+            <th rowSpan={2} className="py-1 pr-2 align-bottom font-medium">Term</th>
+            <th rowSpan={2} className="px-1 py-1 text-right align-bottom font-medium">Volume</th>
+            <th colSpan={3} className={`${group} px-2 pb-1 pt-1.5 text-left`}><EngineHead logo="/logos/search-console.png" name="Google" /></th>
+            {bing ? <th colSpan={3} className={`${group} px-2 pb-1 pt-1.5 text-left`}><EngineHead logo="/logos/bing.png" name="Bing" /></th> : null}
+            <th rowSpan={2} className={`${group} px-2 py-1 text-left align-bottom`}><span className="text-xs font-semibold normal-case text-[var(--text-primary)]">AI answers</span></th>
+            <th rowSpan={2} className="py-1 pl-2 text-right align-bottom font-medium">Status</th>
+          </tr>
+          <tr>
+            <th className={`${group} px-1 py-1 text-right font-medium`}>Impr.</th>
             <th className="px-1 py-1 text-right font-medium">Position</th>
             <th className="px-1 py-1 text-right font-medium">Clicks</th>
-            {bing ? <th className="px-1 py-1 text-right font-medium">Bing</th> : null}
-            <th className="px-1 py-1 text-right font-medium">AI</th>
-            <th className="py-1 pl-2 text-right font-medium">Status</th>
+            {bing ? (
+              <>
+                <th className={`${group} px-1 py-1 text-right font-medium`}>Impr.</th>
+                <th className="px-1 py-1 text-right font-medium">Pos.</th>
+                <th className="px-1 py-1 text-right font-medium">Clicks</th>
+              </>
+            ) : null}
           </tr>
         </thead>
         <tbody>
@@ -335,48 +422,50 @@ function VisibilityPanel({ visibility, prior, href }: { visibility: Visibility; 
             const terms = bucket.terms.filter(keep[filter]);
             if (terms.length === 0) return null;
             const first = visibility.buckets.slice(0, index).every((b) => b.terms.filter(keep[filter]).length === 0);
-            const impressions = terms.reduce((n, t) => n + (t.google.impressions.current ?? 0), 0);
+            const google = terms.reduce((n, t) => n + (t.google.impressions.current ?? 0), 0);
+            const bingTotal = terms.reduce((n, t) => n + (t.bing.impressions.current ?? 0), 0);
             return (
               <Fragment key={bucket.id}>
                 {first ? null : (
                   <tr aria-hidden="true">
-                    <td colSpan={bing ? 8 : 7} className="h-6 p-0" />
+                    <td colSpan={columns} className="h-6 p-0" />
                   </tr>
                 )}
                 <tr className="bg-[var(--brand-teal)]/10">
-                  <td colSpan={bing ? 8 : 7} className="border-l-4 border-[var(--brand-teal)] px-3 py-2.5">
+                  <td colSpan={columns} className="border-l-4 border-[var(--brand-teal)] px-3 py-2.5">
                     <span className="text-sm font-bold text-[var(--text-primary)]">{bucket.name}</span>
                     <span className="ml-3 text-xs font-normal text-[var(--text-secondary)]">
-                      {terms.length} term{terms.length === 1 ? "" : "s"} · {num(impressions)} impression{impressions === 1 ? "" : "s"}
+                      {terms.length} term{terms.length === 1 ? "" : "s"} · {num(google)} Google impression{google === 1 ? "" : "s"}
+                      {bing ? ` · ${num(bingTotal)} Bing impression${bingTotal === 1 ? "" : "s"}` : ""}
                     </span>
                   </td>
                 </tr>
                 {terms.map((t) => {
+                  const fromBing = t.status.endsWith(" (Bing)");
                   const base = t.status.replace(" (Bing)", "");
+                  const label = base.replace("Beyond page 2", "Page 3+").replace("Barely showing", "Barely");
                   return (
                     <tr key={t.keyword} className="border-t border-[var(--border)]">
                       <td className="truncate py-1.5 pr-2 font-medium" title={t.prompt ? `${t.keyword}\nAI prompt: ${t.prompt}` : t.keyword}>{t.keyword}</td>
-                      <td className="px-1 py-1.5 text-right tabular-nums">{num(t.volume)}</td>
-                      <td className="px-1 py-1.5 text-right"><ImpressionsCell pair={t.google.impressions} /></td>
+                      <td className="px-1 py-1.5 text-right"><Count value={t.volume} /></td>
+                      <td className={`${group} px-1 py-1.5 text-right ${inGoogle(t) ? "" : "text-[var(--text-tertiary)]"}`}><ImpressionsCell pair={t.google.impressions} /></td>
                       <td className="px-1 py-1.5 text-right"><PositionCell pair={t.google.position} /></td>
-                      <td className="px-1 py-1.5 text-right tabular-nums">{num(t.google.clicks.current)}</td>
+                      <td className="px-1 py-1.5 text-right"><Count value={t.google.clicks.current} /></td>
                       {bing ? (
-                        <td className="px-1 py-1.5 text-right text-xs tabular-nums text-[var(--text-secondary)]">
-                          {(t.bing.impressions.current ?? 0) > 0 ? `${num(t.bing.impressions.current)} · ${t.bing.position.current?.toFixed(1) ?? "–"}` : "–"}
-                        </td>
+                        <>
+                          <td className={`${group} px-1 py-1.5 text-right`}><Count value={t.bing.impressions.current ?? 0} /></td>
+                          <td className="px-1 py-1.5 text-right tabular-nums">
+                            {inBing(t) && t.bing.position.current != null ? t.bing.position.current.toFixed(1) : <span className="text-[var(--text-tertiary)]">–</span>}
+                          </td>
+                          <td className="px-1 py-1.5 text-right"><Count value={t.bing.clicks.current ?? 0} /></td>
+                        </>
                       ) : null}
-                      <td className="px-1 py-1.5 text-right">
+                      <td className={`${group} px-2 py-1.5`}>
                         {t.ai ? (
-                          <span className="inline-flex gap-1" title={PLATFORM_ORDER.map((p) => `${p}: ${t.ai?.by_platform[p] ? (t.ai.by_platform[p].cited ? "cited" : t.ai.by_platform[p].named ? "named, not cited" : "not visible") : "not asked"}`).join("\n")}>
+                          <span className="inline-flex gap-1.5 align-middle">
                             {PLATFORM_ORDER.map((p) => {
                               const r = t.ai?.by_platform[p];
-                              return (
-                                <i
-                                  key={p}
-                                  aria-label={`${p}: ${r ? (r.cited ? "cited" : r.named ? "named" : "not visible") : "not asked"}`}
-                                  className={`inline-block h-2.5 w-2.5 rounded-full border ${r?.cited ? "border-green-700 bg-green-700" : r?.named ? "border-amber-600 bg-amber-300" : "border-[var(--border-strong,#bbb)]"}`}
-                                />
-                              );
+                              return <AiLogo key={p} platform={p} state={r ? (r.cited ? "cited" : r.named ? "named" : "none") : "unasked"} />;
                             })}
                           </span>
                         ) : (
@@ -384,7 +473,9 @@ function VisibilityPanel({ visibility, prior, href }: { visibility: Visibility; 
                         )}
                       </td>
                       <td className="py-1.5 pl-2 text-right">
-                        <span className={`whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold ${STATUS_STYLE[base] ?? STATUS_STYLE["Not showing"]}`}>{base.replace("Beyond page 2", "Page 3+").replace("Barely showing", "Barely")}</span>
+                        <span className={`whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold ${STATUS_STYLE[base] ?? STATUS_STYLE["Not showing"]}`}>
+                          {label}{fromBing ? " · Bing" : ""}
+                        </span>
                       </td>
                     </tr>
                   );
@@ -396,9 +487,24 @@ function VisibilityPanel({ visibility, prior, href }: { visibility: Visibility; 
       </table>
       {all.filter(keep[filter]).length === 0 ? <p className="mt-3 text-sm text-[var(--text-tertiary)]">No terms match this filter.</p> : null}
 
-      <p className="mt-3 text-xs text-[var(--text-tertiary)]">
-        AI dots are ChatGPT, Claude, Gemini and Perplexity: green cited the site, amber named the brand only, empty did not show it. Hover a term for its prompt and a dot for its platform. Arrows compare with {prior}.
-        {" "}Terms match the exact search, so a longer phrase the site shows for isn&apos;t counted here. {bing ? "Bing reports weekly; a week counts toward the month it starts in." : "No Bing data pulled yet."}
+      <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[var(--text-secondary)]">
+        <span className="font-semibold">AI answers</span>
+        {(["cited", "named", "none"] as AiState[]).map((state) => (
+          <span key={state} className="inline-flex items-center gap-1.5">
+            <span aria-hidden="true" className={`inline-block h-4 w-4 rounded-full bg-[var(--text-secondary)] ${AI_STATE_STYLE[state]}`} />
+            {AI_STATE_LABEL[state].replace(/^./, (c) => c.toUpperCase())}
+          </span>
+        ))}
+        <span className="inline-flex items-center gap-1.5">
+          {PLATFORM_ORDER.map((p) => (
+            <img key={p} src={PLATFORM_ICON[p]} alt={p} title={p} className="h-3.5 w-3.5 object-contain" />
+          ))}
+          <span>{PLATFORM_ORDER.join(", ")}</span>
+        </span>
+      </div>
+      <p className="mt-2 text-xs text-[var(--text-tertiary)]">
+        Hover a term for its AI prompt. Arrows compare with {prior}. Terms match the exact search, so a longer phrase the site shows for isn&apos;t counted here.
+        {" "}{bing ? "Bing reports weekly; a week counts toward the month it starts in." : "No Bing data pulled yet."}
       </p>
     </div>
   );

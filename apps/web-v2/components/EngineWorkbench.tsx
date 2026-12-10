@@ -926,7 +926,7 @@ export function EngineWorkbench({
     });
   }
 
-  const unsent = planned.filter((t) => !t.teamwork_task_id);
+  const unsent = planned.filter((t) => !t.teamwork_task_id || t.teamwork_removed);
   function sendAll() {
     setMessage(null);
     startSend(async () => {

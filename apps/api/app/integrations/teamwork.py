@@ -51,6 +51,10 @@ class TeamworkError(RuntimeError):
     """A push that did not land, with Teamwork's own words where it gave any."""
 
 
+class TeamworkGone(TeamworkError):
+    """Teamwork no longer has the task: it was deleted there, or is in the trash."""
+
+
 def load_config() -> TeamworkConfig | None:
     site = (os.getenv("TEAMWORK_SITE") or "").strip()
     token = (os.getenv("TEAMWORK_API_TOKEN") or "").strip()
@@ -544,10 +548,14 @@ def task_status(
     if response.status_code in (401, 403):
         raise TeamworkError("Teamwork rejected the credentials.")
     if response.status_code == 404:
-        raise TeamworkError("Teamwork no longer has that task.")
+        raise TeamworkGone("Teamwork no longer has that task.")
     if response.status_code >= 400:
         raise TeamworkError(f"Teamwork refused the request ({response.status_code}): {response.text[:200]}")
     try:
-        return parse_task_status(response.json())
+        body = response.json()
     except ValueError as exc:
         raise TeamworkError("Teamwork returned something that was not JSON.") from exc
+    found = body.get("task") if isinstance(body, dict) and isinstance(body.get("task"), dict) else {}
+    if str(found.get("status") or "").lower() == "deleted":  # in Teamwork's trash
+        raise TeamworkGone("Teamwork no longer has that task.")
+    return parse_task_status(body)
