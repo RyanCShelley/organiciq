@@ -87,6 +87,8 @@ type WorkbenchItem = {
   candidate?: Candidate;
   trafficRow?: DroppedPage;
   leadRow?: LeadRow;
+  /** A row the person added by switching a search to another of the site's pages. It was never sized by the engine, so it has no click estimate. */
+  switched?: { from: string; position: number | null; impressions: number | null };
 };
 
 const TIERS_BY_FOCUS: Record<EngineKind, { key: string | null; label: string }[]> = {
@@ -177,6 +179,7 @@ function flagsFor(item: WorkbenchItem, diag: Diag | undefined): { t: Tone; text:
   const flags: { t: Tone; text: string }[] = [];
   const bundle = diag?.bundle;
   if (bundle && bundle.context && !bundle.context.intent.read) flags.push({ t: "miss", text: "Intent not read" });
+  if (item.switched) flags.push({ t: "info", text: `Switched from ${shortPage(item.switched.from)}` });
   if (item.candidate) {
     const c = item.candidate;
     const age = daysSince(c.page_crawled_on);
@@ -235,13 +238,11 @@ function verdictOf(b: OkBundle, customCount: number): Verdict {
 function CompetingPages({
   topic,
   diagnosed,
-  rowFor,
-  onOpen,
+  onDiagnose,
 }: {
   topic: TopicPages;
   diagnosed: string;
-  rowFor: (url: string) => { key: string } | undefined;
-  onOpen: (key: string) => void;
+  onDiagnose: (url: string) => void;
 }) {
   const hidden = topic.total_pages - topic.pages.length;
   return (
@@ -263,7 +264,6 @@ function CompetingPages({
           </thead>
           <tbody>
             {topic.pages.map((p) => {
-              const row = p.url === diagnosed ? undefined : rowFor(p.url);
               return (
                 <tr key={p.url} className="border-t border-[#f1f2f3] align-top">
                   <td className="py-2 pr-3">
@@ -284,9 +284,9 @@ function CompetingPages({
                     <a href={p.url} target="_blank" rel="noreferrer" className="text-xs font-semibold text-[#00a99d] hover:text-[#00756d]">
                       Open URL ↗
                     </a>
-                    {row ? (
-                      <button type="button" onClick={() => onOpen(row.key)} className="ml-3 cursor-pointer text-xs font-semibold text-[#223540] hover:underline">
-                        Open in the list
+                    {p.url !== diagnosed ? (
+                      <button type="button" onClick={() => onDiagnose(p.url)} title="Diagnose this page for the same search. The diagnosis you are looking at is kept." className="ml-3 cursor-pointer text-xs font-semibold text-[#223540] hover:underline">
+                        Diagnose instead
                       </button>
                     ) : null}
                   </td>
@@ -506,6 +506,10 @@ export function EngineWorkbench({
     }));
   }, [activeFocus, data, traffic, leads]);
 
+  // Rows the person added by switching a search to another page. Kept apart from `items` so adding one does not reset the selection, and gone on reload.
+  const [extras, setExtras] = useState<WorkbenchItem[]>([]);
+  const allItems = useMemo(() => [...extras, ...items], [extras, items]);
+
   const [query, setQuery] = useState("");
   const [tier, setTier] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(() => findInitialItemKey(items, initialTerm));
@@ -543,6 +547,7 @@ export function EngineWorkbench({
     setRejectOpen(false);
     setMessage(null);
     setFeedback(null);
+    setExtras([]);
   }, [activeFocus, initialTerm, items]);
 
   const nonRejectedTaskIds = useMemo(
@@ -565,8 +570,8 @@ export function EngineWorkbench({
   }, [nonRejectedTaskIds]);
 
   const sortedAll = useMemo(
-    () => [...items].sort((a, b) => b.sortValue - a.sortValue),
-    [items],
+    () => [...allItems].sort((a, b) => b.sortValue - a.sortValue),
+    [allItems],
   );
 
   const needle = query.trim().toLowerCase();
@@ -592,7 +597,7 @@ export function EngineWorkbench({
     [searchFiltered, tier],
   );
 
-  const current = items.find((c) => c.key === selected) ?? null;
+  const current = allItems.find((c) => c.key === selected) ?? null;
   const diag = selected ? diags[selected] : undefined;
   const bundle = diag?.bundle && diag.bundle.ok ? diag.bundle : null;
   const fallbackDiag = diag?.fallback ?? null;
@@ -659,6 +664,37 @@ export function EngineWorkbench({
         },
       }));
     })();
+  }
+
+  /**
+   * Diagnose another of the site's pages for the same search. The diagnosis in view is kept as it is: this opens the
+   * row for that search and page, adding one at the top of the list when the engine did not list it, and diagnoses it.
+   */
+  function switchTo(from: WorkbenchItem, url: string, b: OkBundle) {
+    const search = from.search;
+    let target = allItems.find((x) => x.page === url && x.search === search);
+    if (!target) {
+      const seen = b.topic?.pages.find((p) => p.url === url);
+      target = {
+        key: `switched|${search}|${url}`,
+        kind: "visibility",
+        search,
+        page: url,
+        title: search,
+        subtitle: shortPage(url),
+        rightMetric: "–",
+        rightSubMetric: seen?.position != null ? `#${num(seen.position, 1)}` : "",
+        tierKey: "switched",
+        sortValue: Number.MAX_SAFE_INTEGER,
+        switched: { from: from.page, position: seen?.position ?? null, impressions: seen?.impressions ?? null },
+      };
+      const added = target;
+      setExtras((list) => [added, ...list.filter((x) => x.key !== added.key)]);
+    }
+    setQuery("");
+    setTier(null);
+    select(target.key);
+    if (!diags[target.key]?.bundle && !diags[target.key]?.loading) diagnose(target);
   }
 
   /** Reads the page and builds the diagnosis. Visibility uses the keyword/SERP growth-action pipeline; Traffic & Leads diagnose the page directly. */
@@ -1099,6 +1135,16 @@ export function EngineWorkbench({
         </span>
       );
     }
+    if (item.switched) {
+      const sw = item.switched;
+      return (
+        <span>
+          {sw.position != null ? `#${num(sw.position, 1)} · ` : ""}
+          {sw.impressions != null ? `${num(sw.impressions)} impressions for the topic's searches · ` : ""}
+          switched from {shortPage(sw.from)}, so there is no click estimate
+        </span>
+      );
+    }
     if (item.leadRow) {
       const l = item.leadRow;
       const nounPlural = leads?.noun.plural ?? "conversions";
@@ -1158,10 +1204,6 @@ export function EngineWorkbench({
         : null);
     // Your other pages Google shows for the topic, besides the one diagnosed.
     const competing = b.topic ? b.topic.pages.filter((p) => p.url !== c.page).length : 0;
-    const otherRow = other?.url
-      ? items.find((x) => x.page === other.url && x.search === c.search) ??
-        items.find((x) => x.page === other.url)
-      : undefined;
     const already = inPlan(c.page);
 
     const tabs: { key: Tab; label: string; badge: ReactNode }[] = [
@@ -1602,22 +1644,19 @@ export function EngineWorkbench({
                     </div>
                   )}
                   <p className="mt-1 text-[13px] text-[#4a5560]">{other.why}</p>
-                  {otherRow ? (
+                  {other.url ? (
                     <button
                       type="button"
-                      onClick={() => select(otherRow.key)}
-                      className="mt-3 cursor-pointer rounded-full border border-[#d3d7d9] bg-white px-3.5 py-1 text-xs font-semibold text-[#223540] hover:bg-[#eef8f7]"
+                      onClick={() => switchTo(c, other.url as string, b)}
+                      className="mt-3 cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90"
+                      style={{ background: DARK }}
                     >
-                      Open in the list
+                      Diagnose that page instead
                     </button>
-                  ) : other.url ? (
-                    <p className="mt-2 text-xs text-[#7a838c]">
-                      That page is not among this list&apos;s opportunities, so it has no row to open.
-                    </p>
                   ) : null}
                 </div>
                 <p className="text-xs text-[#7a838c]">
-                  Suggestions only. This diagnosis and its tasks stay on {shortPage(c.page)}.
+                  This diagnosis and its tasks stay on {shortPage(c.page)}. Diagnosing another page adds its own row for this search and leaves this one as it is.
                 </p>
               </>
             ) : (
@@ -1629,8 +1668,7 @@ export function EngineWorkbench({
               <CompetingPages
                 topic={b.topic}
                 diagnosed={c.page}
-                rowFor={(url) => items.find((x) => x.page === url && x.search === c.search) ?? items.find((x) => x.page === url)}
-                onOpen={select}
+                onDiagnose={(url) => switchTo(c, url, b)}
               />
             ) : null}
             </>
