@@ -228,3 +228,11 @@ def test_a_move_is_refused_backwards_when_finished_or_when_it_would_make_a_twin(
     assert twin.status_code == 409 and "already on the 2026-11 plan" in twin.json()["detail"]
     client.patch(f"/v2/engine/tasks/{tid}", json={"status": "shipped"}, headers=head)
     assert client.post(f"/v2/engine/tasks/{tid}/move", json={"month": "2026-12"}, headers=head).status_code == 400
+
+
+def test_a_page_task_with_no_search_is_saved_under_the_page_placeholder(client, db, client_a, admin_user):
+    head = h(client_a, admin_user)
+    blank = client.post("/v2/engine/tasks", json={**BODY, "kind": "growth_action", "search": "  "}, headers=head)
+    assert blank.status_code == 200 and blank.json()["task"]["search"] == "(page)"
+    missing = client.post("/v2/engine/tasks", json={k: v for k, v in BODY.items() if k != "search"}, headers=head).json()
+    assert missing["created"] is False and missing["task"]["id"] == blank.json()["task"]["id"]  # the same page task, not a twin

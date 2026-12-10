@@ -18,7 +18,7 @@ from app.decisions import action_context as ac
 from app.decisions import leads_candidates, traffic_candidates, visibility_candidates
 from app.decisions.faq_links import faq_schema_urls, find_faq_page
 from app.models.client import Client
-from app.services import crawl_fallback, crawl_link_facts, data_freshness, growth_action, llm_evidence, page_diagnostic, page_history, search_signals, winners
+from app.services import crawl_fallback, crawl_link_facts, data_freshness, growth_action, llm_evidence, page_diagnostic, page_history, page_terms, search_signals, winners
 from app.services.memo import Memo
 
 #: Who is winning for a term and page, kept for an hour: reading the winners' pages and comparing them is the slow, paid part.
@@ -362,19 +362,20 @@ def diagnose_selected_pages(
                 ev["page_queries"] = visibility_candidates.page_evidence(db, client, month, top_search, url).get("page_queries") or []
         if faq_link:
             ev["faq_link"] = faq_link
-        results.append(
-            page_diagnostic.diagnose_page(
-                focus=active_focus,
-                url=url,
-                client_domain=client.domain,
-                fetch=crawl_fallback.with_crawl(db, client),
-                evidence=ev,
-                signals=signals,
-                site_urls=site_urls,
-                style_notes=style_notes,
-                page_history=history,
-            )
+        found = page_diagnostic.diagnose_page(
+            focus=active_focus,
+            url=url,
+            client_domain=client.domain,
+            fetch=crawl_fallback.with_crawl(db, client),
+            evidence=ev,
+            signals=signals,
+            site_urls=site_urls,
+            style_notes=style_notes,
+            page_history=history,
         )
+        # The page's searches, for the person to choose which one the action is for. The engine's own pick is `search`.
+        found["terms"] = page_terms.for_page(db, client, month, url, with_lost=active_focus == "traffic")
+        results.append(found)
     return {"month": month, "focus": active_focus, "results": results}
 
 

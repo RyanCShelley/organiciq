@@ -58,7 +58,8 @@ class TaskIn(BaseModel):
     month: str
     kind: Literal["prescription", "suggestion", "growth_action"]
     rule_id: str = Field(min_length=1, max_length=16)
-    search: str = Field(min_length=1, max_length=400)
+    #: Blank for a page picked from the Traffic or Leads list, which has no search of its own: stored as "(page)", as a rejection is.
+    search: str = Field(default="(page)", max_length=400)
     page: str = Field(min_length=1, max_length=2048)
     title: str = Field(min_length=1, max_length=500)
     why: str | None = None
@@ -267,7 +268,7 @@ def confirm_task(
 ) -> dict:
     """Confirm a prescription or suggestion as a task. Confirming the same one twice returns the first."""
     month = _month(payload.month)
-    search = " ".join(payload.search.lower().split())
+    search = " ".join(payload.search.lower().split()) or "(page)"
     task = _find_task(db, client, month, payload.rule_id, search, payload.page)
     created = task is None
     if task is None:

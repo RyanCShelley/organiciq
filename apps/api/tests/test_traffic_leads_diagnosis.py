@@ -184,3 +184,33 @@ def test_the_page_route_checks_focus_and_count(client, db, client_a, admin_user)
     assert client.post("/v2/engine/diagnose-page", json={"focus": "bogus", "pages": ["x"]}, headers=h).status_code == 422
     assert client.post("/v2/engine/diagnose-page", json={"focus": "leads", "pages": [f"https://a/{i}" for i in range(6)]}, headers=h).status_code == 422
     assert client.post("/v2/engine/diagnose-page", json={"focus": "leads", "pages": []}, headers=h).status_code == 422
+
+
+def test_the_page_route_lists_the_pages_searches_to_choose_from(client, db, client_a, admin_user, monkeypatch):
+    from datetime import date as day
+
+    from app.decisions import visibility_candidates as vc
+    from app.models.seranking import FactSerKeywordMetric
+
+    monkeypatch.setattr(pd, "_fetch", html)
+    page = f"https://{client_a.domain}/p"
+    brand = vc.brand_keys(client_a)[0]
+    start, end = vc.windows(day(2026, 9, 1))["current"]
+    gsc(db, client_a, end, "mineral sunscreen", page, 300, 4, 9.0)
+    gsc(db, client_a, start, "mineral sunscreen", page, 100, 2, 5.0)
+    gsc(db, client_a, end, f"{brand} sunscreen", page, 900, 50, 1.0)
+    gsc(db, client_a, end, "reef safe sunscreen", page, 40, 1, 14.0)
+    gsc(db, client_a, end, "mineral sunscreen", f"https://{client_a.domain}/other", 5000, 9, 2.0)  # another page: not this one's
+    db.add(FactSerKeywordMetric(client_id=client_a.id, keyword="Mineral Sunscreen", source="us", volume=12100, data_found=True, fetched_at=end))
+    db.commit()
+    res = client.post("/v2/engine/diagnose-page", json={"focus": "traffic", "month": "2026-09", "pages": [page]}, headers=client_header(client_a.id, admin_user.email))
+    found = res.json()["results"][0]
+    terms = found["terms"]
+    assert [t["query"] for t in terms] == [f"{brand} sunscreen", "mineral sunscreen", "reef safe sunscreen"]  # busiest first
+    assert terms[0]["brand"] is True and terms[1]["brand"] is False
+    assert terms[1] == {"query": "mineral sunscreen", "position": 8.0, "impressions": 400, "clicks": 6, "clicks_lost": None, "volume": 12100, "brand": False}
+    assert terms[2]["volume"] is None  # never priced: no figure, not a guess
+    assert found["search"] == "mineral sunscreen"  # the engine's own pick is the busiest non-brand one
+
+    leads = client.post("/v2/engine/diagnose-page", json={"focus": "leads", "month": "2026-09", "pages": [page]}, headers=client_header(client_a.id, admin_user.email)).json()["results"][0]
+    assert len(leads["terms"]) == 3 and all(t["clicks_lost"] is None for t in leads["terms"])
