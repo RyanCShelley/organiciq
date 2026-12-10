@@ -44,6 +44,7 @@ export const GROUPS: NavGroup[] = [
     items: [
       { label: "Site health", path: "/site-health" },
       { label: "Machine readability", path: "/schema" },
+      { label: "Quick audits", path: "/quick-audits" },
       { label: "CTR optimizer", path: "/ctr" },
       { label: "Inlink suggester", path: "/inlinks" },
     ],
@@ -95,6 +96,7 @@ export const SUGGESTIONS: Record<string, string[]> = {
   "/search-visibility": ["Which terms moved the most?", "Where are we close to page one?", "Which terms are we losing?"],
   "/llm": ["Where do AI platforms name the brand?", "Which competitors are named instead of us?", "What would get us cited more?"],
   "/site-health": ["What should we fix first?", "Which issues affect the most pages?", "Explain these issues for the client"],
+  "/quick-audits": ["What should we fix on this page first?", "Explain these readings for the client"],
   "/schema": ["Which pages are missing structured data?", "What should we add first?", "Explain this for the client"],
   "/content-optimizer": ["Which pages need only a small change instead of a refresh?", "What questions should this page's FAQ answer?"],
   "/ctr": ["Which page has the most to gain from a better title?", "Why is this page's click-through low?"],

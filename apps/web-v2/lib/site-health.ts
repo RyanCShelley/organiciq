@@ -58,3 +58,36 @@ export type ShResponse = {
   compare_to?: string | null;
   data: ShData | null;
 };
+
+/** One reading from "Check this page now". `unknown` was not read (the detail says why); it is never shown as a failure. */
+export type PcCheck = {
+  group: "seo" | "geo";
+  key: string;
+  label: string;
+  state: "clean" | "problem" | "info" | "unknown";
+  detail: string;
+  fix: string | null;
+};
+
+/** One page read on demand, kept apart from the site crawl. */
+export type PageCheck = {
+  url: string;
+  normalized_url: string;
+  checked_at: string;
+  checked_by: string;
+  read: { ok: boolean; reason: string | null };
+  crawl: { date: string | null; has_page: boolean };
+  checks: PcCheck[];
+  facts: { title?: string; description?: string; h1?: string; word_count?: number; headings?: number; links_out?: number; status_code?: number | null };
+  waiting: { key: string; label: string; has_data: boolean; detail: string }[];
+  changes: { field: string; was: string | number | null; now: string | number | null }[];
+  counts: { seo: number; geo: number };
+  /** Absent on a check stored before page scores existed. */
+  scores?: { seo: PcScore | null; geo: PcScore | null; why_not: string | null };
+};
+
+/** One signal of a page score: the site audit's weight, and null where this read could not measure it. */
+export type PcSignal = { key: string; label: string; weight: number; score: number | null; points: number | null; note: string };
+export type PcScore = { score: number | null; grade: string | null; measured_weight: number; total_weight: number; not_measured: string[]; signals: PcSignal[] };
+
+export type PageCheckSummary = { url: string; normalized_url: string; checked_at: string; checked_by: string; was_read: boolean; seo_count: number; geo_count: number; seo_score?: number | null; geo_score?: number | null };

@@ -35,6 +35,7 @@ TABLES = (
     "facts_crawl_page_snapshots",
     "facts_crawl_page_issues",
     "facts_crawl_internal_links",
+    "page_checks",
     "llm_runs",
     "llm_responses",
     "conversion_definitions",

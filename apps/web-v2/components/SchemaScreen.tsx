@@ -435,6 +435,13 @@ function PagePane({ client, url, ready, depths, onClose, onApproved }: { client:
       {!page && !error ? <p className="text-[var(--text-secondary)]"><Spinner />Reading the page…</p> : null}
       {page ? (
         <>
+          {page.in_crawl === false ? (
+            <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-900">
+              {page.live_check
+                ? `The site crawl has not seen this page. Its markup below was read live on ${page.live_check} in Quick audits.`
+                : "The site crawl has not seen this page, so no markup is held for it. Check it in Quick audits to read it without crawling the site again."}
+            </p>
+          ) : null}
           <div className="rounded-lg bg-[var(--bg)] p-3 text-xs">
             <div><strong>Kind of page:</strong> {page.page_type.replace(/_/g, " ")} · <strong>Score:</strong> {Math.round(page.score * 100)}</div>
             <div className="mt-1"><strong>Markup it has:</strong> {page.present.length ? page.present.join(", ") : "none"}</div>
