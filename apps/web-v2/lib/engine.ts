@@ -221,9 +221,23 @@ export type PageFactsSummary = {
   };
 };
 
+/** A search a page shows for, from Search Console over the three months read. Volume is the keyword database's monthly figure: null for a term that was never priced. */
+export type PageTerm = {
+  query: string;
+  position: number;
+  impressions: number;
+  clicks: number;
+  /** Clicks lost against the three months before. Traffic only; null elsewhere and for a term with nothing to compare. */
+  clicks_lost: number | null;
+  volume: number | null;
+  brand: boolean;
+};
+
 export type Diagnosis = {
   search: string;
   page: string;
+  /** A page diagnosis only: the page's searches, busiest first, to choose which one the action is for. `search` is the engine's own pick. */
+  terms?: PageTerm[];
   position?: number;
   impressions?: number;
   clicks?: number;

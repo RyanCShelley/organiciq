@@ -43,6 +43,7 @@ import {
   type DroppedPage,
   type EngineKind,
   type EngineTask,
+  type TopicPages,
   type GrowthActionBundle,
   type GrowthPart,
   type LeadRow,
@@ -228,6 +229,77 @@ function verdictOf(b: OkBundle, customCount: number): Verdict {
     };
   }
   return { level: "ready", label: "Ready", t: "ok", title: "Ready to approve", story: ctx?.fit.why ?? "" };
+}
+
+/** Every page of the site that Google shows for the topic's searches, so the ones competing with the diagnosed page can be seen and opened. */
+function CompetingPages({
+  topic,
+  diagnosed,
+  rowFor,
+  onOpen,
+}: {
+  topic: TopicPages;
+  diagnosed: string;
+  rowFor: (url: string) => { key: string } | undefined;
+  onOpen: (key: string) => void;
+}) {
+  const hidden = topic.total_pages - topic.pages.length;
+  return (
+    <div className="rounded-xl border border-[#ececec] bg-white px-[18px] py-4">
+      <div className="font-[var(--font-heading)] text-[15px] font-bold text-[#0a0c0f]">Your pages Google shows for “{topic.keyword}” searches</div>
+      <p className="mt-1 text-[13px] text-[#4a5560]">
+        {topic.total_pages} {topic.total_pages === 1 ? "page" : "pages"}, from Search Console over {topic.window.from} to {topic.window.to}. Each page competes with the others for these searches.
+      </p>
+      <div className="mt-3 overflow-x-auto">
+        <table className="w-full text-[13px]">
+          <thead>
+            <tr className="text-left text-[10px] font-bold uppercase tracking-[0.12em] text-[#7a838c]">
+              <th className="py-1 pr-3 font-bold">Page</th>
+              <th className="py-1 pr-3 text-right font-bold">Position</th>
+              <th className="py-1 pr-3 text-right font-bold">Clicks</th>
+              <th className="py-1 pr-3 text-right font-bold">Impressions</th>
+              <th className="py-1 font-bold" />
+            </tr>
+          </thead>
+          <tbody>
+            {topic.pages.map((p) => {
+              const row = p.url === diagnosed ? undefined : rowFor(p.url);
+              return (
+                <tr key={p.url} className="border-t border-[#f1f2f3] align-top">
+                  <td className="py-2 pr-3">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="break-all font-semibold text-[#0a0c0f]">{shortPage(p.url)}</span>
+                      {p.url === diagnosed ? <Pill t="info">This page</Pill> : null}
+                      {p.url === topic.recommended ? <Pill t="ok">Best suited</Pill> : null}
+                    </div>
+                    {p.title ? <div className="break-words text-xs text-[#7a838c]">{p.title}</div> : null}
+                    <div className="text-xs text-[#7a838c]">
+                      {p.page_type_name ? `${p.page_type_name} · ` : ""}top search: {p.top_search}
+                    </div>
+                  </td>
+                  <td className="py-2 pr-3 text-right tabular-nums">{p.position == null ? "–" : `#${p.position.toFixed(1)}`}</td>
+                  <td className="py-2 pr-3 text-right tabular-nums">{p.clicks.toLocaleString("en-US")}</td>
+                  <td className="py-2 pr-3 text-right tabular-nums">{p.impressions.toLocaleString("en-US")}</td>
+                  <td className="whitespace-nowrap py-2 text-right">
+                    <a href={p.url} target="_blank" rel="noreferrer" className="text-xs font-semibold text-[#00a99d] hover:text-[#00756d]">
+                      Open URL ↗
+                    </a>
+                    {row ? (
+                      <button type="button" onClick={() => onOpen(row.key)} className="ml-3 cursor-pointer text-xs font-semibold text-[#223540] hover:underline">
+                        Open in the list
+                      </button>
+                    ) : null}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {hidden > 0 ? <p className="mt-2 text-xs text-[#7a838c]">{hidden} more {hidden === 1 ? "page is" : "pages are"} not listed.</p> : null}
+      <p className="mt-2 text-xs text-[#7a838c]">{topic.rule}</p>
+    </div>
+  );
 }
 
 function chipsOf(b: OkBundle, item: WorkbenchItem): { label: string; value: string; sub: string; t: Tone }[] {
@@ -443,6 +515,9 @@ export function EngineWorkbench({
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [editingPart, setEditingPart] = useState<Record<string, boolean>>({});
   const [stepTexts, setStepTexts] = useState<Record<string, string>>({});
+  // A page diagnosis: the search the person chose for the action, by item. Unset means the engine's own pick.
+  const [termByKey, setTermByKey] = useState<Record<string, string>>({});
+  const [allTermsShown, setAllTermsShown] = useState<Record<string, boolean>>({});
   const [customByKey, setCustomByKey] = useState<Record<string, CustomPart[]>>({});
   const [addingCustom, setAddingCustom] = useState(false);
   const [customTitle, setCustomTitle] = useState("");
@@ -1081,6 +1156,8 @@ export function EngineWorkbench({
             title: null,
           }
         : null);
+    // Your other pages Google shows for the topic, besides the one diagnosed.
+    const competing = b.topic ? b.topic.pages.filter((p) => p.url !== c.page).length : 0;
     const otherRow = other?.url
       ? items.find((x) => x.page === other.url && x.search === c.search) ??
         items.find((x) => x.page === other.url)
@@ -1126,7 +1203,7 @@ export function EngineWorkbench({
       {
         key: "other",
         label: "Other pages",
-        badge: other ? <Pill t="info">1</Pill> : null,
+        badge: competing > 0 ? <Pill t="info">{competing}</Pill> : other ? <Pill t="info">1</Pill> : null,
       },
     ];
 
@@ -1511,7 +1588,8 @@ export function EngineWorkbench({
           ) : null}
 
           {tab === "other" ? (
-            other ? (
+            <>
+            {other ? (
               <>
                 <div className="rounded-xl border border-[#ececec] bg-white px-[18px] py-4">
                   {other.url ? (
@@ -1546,7 +1624,16 @@ export function EngineWorkbench({
               <div className="rounded-xl border border-dashed border-[#d3d7d9] bg-white px-4 py-4 text-[13px] text-[#7a838c]">
                 No other page of this site suits this search better. This diagnosis stays on {shortPage(c.page)}.
               </div>
-            )
+            )}
+            {b.topic && b.topic.pages.length > 0 ? (
+              <CompetingPages
+                topic={b.topic}
+                diagnosed={c.page}
+                rowFor={(url) => items.find((x) => x.page === url && x.search === c.search) ?? items.find((x) => x.page === url)}
+                onOpen={select}
+              />
+            ) : null}
+            </>
           ) : null}
         </div>
       </>
@@ -1601,6 +1688,13 @@ export function EngineWorkbench({
       ...customParts,
     ];
     const fbChosen = fbParts.filter((p) => approved[partStateKey(item.key, p)]);
+    const terms = fb.terms ?? [];
+    const enginePick = fb.search && fb.search !== "(page)" ? fb.search.trim() : "";
+    const chosenTerm = termByKey[item.key] ?? enginePick;
+    const hasVolume = terms.some((t) => t.volume != null);
+    const hasLost = terms.some((t) => t.clicks_lost != null);
+    // The chosen one is always in view, even when it sits below the first ten.
+    const shownTerms = allTermsShown[item.key] ? terms : terms.filter((t, i) => i < 10 || t.query === chosenTerm);
 
     function addPageDiagToPlan() {
       if (fbChosen.length === 0) return;
@@ -1620,7 +1714,8 @@ export function EngineWorkbench({
       const draft: TaskDraft = {
         kind: "growth_action",
         rule_id: fbChosen[0]?.id ?? "PD",
-        search: "",
+        // A page diagnosis has no search of its own: use the page's top search when the diagnosis found one, else the same placeholder a rejection uses. The API refuses a blank.
+        search: chosenTerm || "(page)",
         page: item.page,
         title: `${focusWord}: ${shortPage(item.page)}`,
         why: fbChosen.map((p) => p.why).filter(Boolean).join(" ") || `${focusWord} diagnosis for ${shortPage(item.page)}.`,
@@ -1790,6 +1885,103 @@ export function EngineWorkbench({
                   <strong className="text-[#0a0c0f]">Ordered for {FOCUS_LABEL[effectiveFocus]}:</strong> {fb.focus_order_reason}
                 </div>
               ) : null}
+
+              <div className="rounded-xl border border-[#ececec] bg-white px-4 py-3.5">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <div className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#7a838c]">Search for this action</div>
+                  <div className="text-xs text-[#4a5560]">
+                    {already ? "Already in the plan" : chosenTerm ? <>Saved under <strong className="text-[#0a0c0f]">“{chosenTerm}”</strong></> : "Saved under the page, with no search"}
+                  </div>
+                </div>
+                {terms.length === 0 ? (
+                  <p className="mt-1.5 text-xs text-[#4a5560]">
+                    Search Console shows no searches for this page in the three months read, so the action is saved under the page alone.
+                  </p>
+                ) : (
+                  <>
+                    <p className="mt-1 text-xs text-[#4a5560]">
+                      The searches this page shows for, busiest first. Choose the one the action is for: it is the search named on the plan and in
+                      Teamwork. The tasks below do not change.
+                    </p>
+                    <div className="mt-2 overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-[#ececec] text-[10px] font-bold uppercase tracking-[0.08em] text-[#7a838c]">
+                            <th className="py-1.5 pr-2 font-bold">Search</th>
+                            <th className="px-2 py-1.5 text-right font-bold">Position</th>
+                            <th className="px-2 py-1.5 text-right font-bold" title="Times this page was shown for the search in Search Console, over the three months read. Not search volume.">
+                              Impressions
+                            </th>
+                            <th className="px-2 py-1.5 text-right font-bold">Clicks</th>
+                            {hasLost ? (
+                              <th className="px-2 py-1.5 text-right font-bold" title="Clicks lost, three months against the three before">
+                                Clicks lost
+                              </th>
+                            ) : null}
+                            {hasVolume ? (
+                              <th className="py-1.5 pl-2 text-right font-bold" title="Monthly searches from the keyword database. Only for terms that have been priced; a dash means no figure.">
+                                Volume / mo
+                              </th>
+                            ) : null}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {shownTerms.map((t) => (
+                            <tr key={t.query} className="border-b border-[#f4f5f6] last:border-0">
+                              <td className="py-1.5 pr-2">
+                                <label className="flex cursor-pointer items-center gap-2">
+                                  <input
+                                    type="radio"
+                                    name={`term-${item.key}`}
+                                    checked={chosenTerm === t.query}
+                                    disabled={Boolean(already)}
+                                    onChange={() => setTermByKey((m) => ({ ...m, [item.key]: t.query }))}
+                                    className="accent-[#00a99d]"
+                                  />
+                                  <span className={chosenTerm === t.query ? "font-semibold text-[#0a0c0f]" : "text-[#171a22]"}>{t.query}</span>
+                                  {t.brand ? <Pill t="info">brand</Pill> : null}
+                                </label>
+                              </td>
+                              <td className="px-2 py-1.5 text-right tabular-nums text-[#171a22]">{num(t.position, 1)}</td>
+                              <td className="px-2 py-1.5 text-right tabular-nums text-[#171a22]">{num(t.impressions)}</td>
+                              <td className="px-2 py-1.5 text-right tabular-nums text-[#171a22]">{num(t.clicks)}</td>
+                              {hasLost ? (
+                                <td className="px-2 py-1.5 text-right tabular-nums text-[#171a22]">
+                                  {t.clicks_lost != null && t.clicks_lost > 0 ? `-${num(t.clicks_lost)}` : "–"}
+                                </td>
+                              ) : null}
+                              {hasVolume ? (
+                                <td className="py-1.5 pl-2 text-right tabular-nums text-[#171a22]">{t.volume != null ? num(t.volume) : "–"}</td>
+                              ) : null}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+                      {terms.length > shownTerms.length || allTermsShown[item.key] ? (
+                        <button
+                          type="button"
+                          onClick={() => setAllTermsShown((m) => ({ ...m, [item.key]: !m[item.key] }))}
+                          className="cursor-pointer font-semibold text-[#00857b] hover:underline"
+                        >
+                          {allTermsShown[item.key] ? "Show fewer" : `Show all ${terms.length}`}
+                        </button>
+                      ) : null}
+                      {chosenTerm && !already ? (
+                        <button
+                          type="button"
+                          onClick={() => setTermByKey((m) => ({ ...m, [item.key]: "" }))}
+                          className="cursor-pointer font-semibold text-[#4a5560] hover:text-[#0a0c0f] hover:underline"
+                        >
+                          Save under the page, with no search
+                        </button>
+                      ) : null}
+                      {!hasVolume ? <span className="text-[#7a838c]">No volume figures: none of these terms has been priced.</span> : null}
+                    </div>
+                  </>
+                )}
+              </div>
 
               {checklist.length > 0 ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#ececec] bg-white px-4 py-2.5 text-xs">
