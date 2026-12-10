@@ -357,6 +357,10 @@ export type EngineTask = {
   teamwork_task_id: string | null;
   teamwork_task_url: string | null;
   teamwork_subtasks?: number;
+  /** The task was found deleted in Teamwork; it can be sent again. */
+  teamwork_removed?: boolean;
+  /** Subtasks deleted in Teamwork under a task that is still there. */
+  teamwork_subtasks_missing?: number;
   parts?: TaskPart[];
   shipped_at?: string | null;
   check_on?: string | null;

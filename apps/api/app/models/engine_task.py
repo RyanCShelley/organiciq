@@ -56,6 +56,8 @@ class EngineTask(Base):
     teamwork_task_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     #: Subtask key -> Teamwork id, for the subtasks made under the task.
     teamwork_subtasks: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict, server_default="{}")
+    #: When the Teamwork task was found deleted there. Set by the sync, cleared when the task is sent again.
+    teamwork_removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     shipped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     #: What the page and topic looked like in the 28 days before it shipped.
     baseline: Mapped[dict | None] = mapped_column(JSONB, nullable=True)

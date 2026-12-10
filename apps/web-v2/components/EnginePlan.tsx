@@ -564,13 +564,16 @@ function TaskDetails({ task, clientId, onChange }: { task: EngineTask; clientId:
       ) : null}
       <Detail label="Where it stands">
         Confirmed by {task.confirmed_by}
-        {task.teamwork_task_url ? (
+        {task.teamwork_removed ? (
+          " · removed from Teamwork"
+        ) : task.teamwork_task_url ? (
           <>
             {" · "}
             <a href={task.teamwork_task_url} target="_blank" rel="noreferrer" className="text-[#00857b] hover:underline">
               In Teamwork
             </a>
             {task.teamwork_subtasks ? ` with ${task.teamwork_subtasks} subtask${task.teamwork_subtasks === 1 ? "" : "s"}` : ""}
+            {task.teamwork_subtasks_missing ? ` (${task.teamwork_subtasks_missing} removed there)` : ""}
           </>
         ) : (
           " · not sent to Teamwork yet"
@@ -724,11 +727,14 @@ function TaskRow({
           className="rounded-[10px] border border-[#e3e6e8] bg-white px-2.5 py-1 text-[#171a22]"
         />
 
-        {task.teamwork_task_url ? (
+        {task.teamwork_removed ? (
+          <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 font-semibold text-amber-800">Removed from Teamwork</span>
+        ) : task.teamwork_task_url ? (
           <a href={task.teamwork_task_url} target="_blank" rel="noreferrer" className="font-semibold text-[#00857b] hover:underline">
             In Teamwork ↗
           </a>
-        ) : teamwork.configured && teamwork.tasklist_id ? (
+        ) : null}
+        {task.teamwork_task_url && !task.teamwork_removed && !task.teamwork_subtasks_missing ? null : teamwork.configured && (teamwork.tasklist_id || (task.teamwork_task_url && !task.teamwork_removed)) ? (
           <button
             type="button"
             disabled={pending}
@@ -740,6 +746,10 @@ function TaskRow({
                 <Spinner />
                 Sending…
               </>
+            ) : task.teamwork_removed ? (
+              "Send again"
+            ) : task.teamwork_subtasks_missing ? (
+              `Add back ${task.teamwork_subtasks_missing} subtask${task.teamwork_subtasks_missing === 1 ? "" : "s"}`
             ) : (
               "Send to Teamwork"
             )}

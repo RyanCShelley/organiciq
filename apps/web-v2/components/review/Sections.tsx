@@ -150,6 +150,14 @@ export function VisibilityCards({ review, cards }: { review: Review; cards: Scor
   const check = llm?.brand_check ?? [];
   const asked = check.reduce((n, b) => n + b.answers, 0);
   const cited = check.reduce((n, b) => n + b.site_cited, 0);
+  // Bing's totals for the same terms, worked out the way Google's are: the terms' own impressions, this month against last.
+  const bingTerms = vis.buckets.flatMap((b) => b.terms.map((t) => t.bing));
+  const bingNow = bingTerms.reduce((n, b) => n + (b.impressions.current ?? 0), 0);
+  const bingBefore = bingTerms.map((b) => b.impressions.previous).filter((n): n is number => n != null);
+  const bingThen = bingBefore.reduce((n, x) => n + x, 0);
+  const bingChange = bingThen > 0 ? ((bingNow - bingThen) / bingThen) * 100 : null;
+  const bingClicks = bingTerms.reduce((n, b) => n + (b.clicks.current ?? 0), 0);
+  const bingPageOne = bingTerms.filter((b) => (b.impressions.current ?? 0) >= 10 && b.position.current != null && b.position.current <= 10).length;
   const runWhen = llm ? (llm.in_month ? (v.ai_runs && v.ai_runs > 1 ? `${v.ai_runs} runs this month, pooled` : `run of ${llm.run_date}`) : `latest run ${llm.run_date}, after this month`) : "";
   return (
     <div className="space-y-3">
@@ -170,6 +178,23 @@ export function VisibilityCards({ review, cards }: { review: Review; cards: Scor
             ["On page one", `${num(v.page_one)} ${v.page_one === 1 ? "term" : "terms"}`],
           ]}
         />
+        {v.has_bing ? (
+          <StatCard
+            label="Bing visibility"
+            source="Bing Webmaster"
+            value={num(v.bing)}
+            unit={`of ${num(v.of)} terms`}
+            change={bingChange}
+            changeNote="impressions vs last month"
+            bar={pctOf(v.bing, v.of)}
+            note="Watchlist terms with at least one Bing impression this month. Bing reports weekly and stands in for Microsoft Copilot."
+            facts={[
+              ["Impressions", num(bingNow)],
+              ["Clicks from these terms", num(bingClicks)],
+              ["On page one", `${num(bingPageOne)} ${bingPageOne === 1 ? "term" : "terms"}`],
+            ]}
+          />
+        ) : null}
         <StatCard
           label="Rank check"
           source="SE Ranking"
@@ -188,17 +213,6 @@ export function VisibilityCards({ review, cards }: { review: Review; cards: Scor
               : undefined
           }
         />
-        {v.has_bing ? (
-          <StatCard
-            label="Bing"
-            source="Bing Webmaster"
-            value={num(v.bing)}
-            unit={`of ${num(v.of)} terms`}
-            changeNote="Stands in for Microsoft Copilot"
-            bar={pctOf(v.bing, v.of)}
-            note="Terms with a Bing impression. Bing reports weekly; a week counts toward the month it starts in."
-          />
-        ) : null}
       </div>
 
       {llm ? (
