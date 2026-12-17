@@ -2,11 +2,12 @@
 
 import { ChevronRight, MessageSquare } from "lucide-react";
 import { useParams, usePathname } from "next/navigation";
-import { useLayoutEffect, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useState } from "react";
 
 import { AskPanel } from "@/components/layout/AskPanel";
 import { locate, suggestionsFor } from "@/components/layout/nav-config";
 import { Sidebar } from "@/components/layout/Sidebar";
+import { VisibilityLogPanel, VisibilityLogProvider, type VisibilityLogRequest } from "@/components/VisibilityLogPanel";
 import type { Client } from "@/lib/api";
 
 const ASK_KEY = "oiq-ask-open";
@@ -47,7 +48,31 @@ export function V2Shell({
   const client = clients.find((c) => c.slug === clientSlug);
   const { group, page } = locate(pathname, clientSlug);
 
+  // The visibility log is held here, above the screens, so it stays open with what was typed while the person moves from
+  // Search visibility to LLM visibility and back.
+  const clientId = client?.id ?? null;
+  const [logRequest, setLogRequest] = useState<VisibilityLogRequest | null>(null);
+  const [logOpen, setLogOpen] = useState(false);
+  const [logSaves, setLogSaves] = useState<{ clientId: string; count: number } | null>(null);
+  const [logForgotten, setLogForgotten] = useState<string | null>(null);
+  const openLog = useCallback(
+    (opts?: Pick<VisibilityLogRequest, "entry" | "defaultSummary">) => {
+      if (!clientId) return;
+      setLogRequest((prev) => ({ nonce: (prev?.nonce ?? 0) + 1, clientId, entry: opts?.entry, defaultSummary: opts?.defaultSummary }));
+      setLogOpen(true);
+    },
+    [clientId],
+  );
+  // A log started for one client is not shown, or counted, on another.
+  const liveRequest = logRequest && logRequest.clientId === clientId ? logRequest : null;
+  const saves = logSaves && logSaves.clientId === clientId ? logSaves.count : 0;
+  const logValue = useMemo(
+    () => ({ available: clientId !== null, open: logOpen && liveRequest !== null, saves, openLog, forget: setLogForgotten }),
+    [clientId, logOpen, liveRequest, saves, openLog],
+  );
+
   return (
+    <VisibilityLogProvider value={logValue}>
     <div className="flex min-h-screen">
       <Sidebar clients={clients} userEmail={userEmail} isAdmin={isAdmin} signOutAction={signOutAction} />
       <div className="flex min-w-0 flex-1 flex-col">
@@ -68,7 +93,20 @@ export function V2Shell({
         </header>
         <main className="min-w-0 flex-1 overflow-x-auto p-8">{children}</main>
       </div>
+      {client && liveRequest ? (
+        <VisibilityLogPanel
+          key={client.id}
+          open={logOpen}
+          request={liveRequest}
+          forgottenId={logForgotten}
+          clientId={client.id}
+          clientSlug={client.slug}
+          onClose={() => setLogOpen(false)}
+          onSaved={() => setLogSaves((prev) => ({ clientId: client.id, count: (prev?.clientId === client.id ? prev.count : 0) + 1 }))}
+        />
+      ) : null}
       {ask ? <AskPanel clientId={client?.id ?? null} page={[client?.client_name, page].filter(Boolean).join(" · ") || "Organic IQ"} examples={suggestionsFor(pathname, clientSlug)} onClose={() => setAskOpen(false)} /> : null}
     </div>
+    </VisibilityLogProvider>
   );
 }

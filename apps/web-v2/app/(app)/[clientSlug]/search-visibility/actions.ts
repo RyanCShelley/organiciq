@@ -111,3 +111,34 @@ export async function logVisibilityCheckAction(
     };
   }
 }
+
+export type VisibilityCheckEntry = { id: string; date: string; description: string; notes: string | null };
+
+/** The same log, changed: used once a check is saved, so adding to it does not write a second entry. */
+export async function updateVisibilityCheckAction(
+  clientId: string,
+  id: string,
+  date: string,
+  description: string,
+  notes: string,
+): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
+  try {
+    await apiFetch(`/v2/annotations/${id}`, { method: "PATCH", clientId, body: { date, description, notes } });
+    return { ok: true, id };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof ApiError ? error.message : "The visibility check could not be saved: the API did not answer.",
+    };
+  }
+}
+
+/** The logged visibility checks, newest first. */
+export async function visibilityChecksAction(clientId: string): Promise<VisibilityCheckEntry[]> {
+  try {
+    const res = await apiFetch<{ entries: (VisibilityCheckEntry & { type: string })[] }>("/v2/annotations", { clientId });
+    return (res.entries ?? []).filter((e) => e.type === "visibility_check").map(({ id, date, description, notes }) => ({ id, date, description, notes }));
+  } catch {
+    return [];
+  }
+}

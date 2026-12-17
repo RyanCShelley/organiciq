@@ -9,7 +9,7 @@ import {
   removeWatchlistKeywordAction,
   termDetailAction,
 } from "@/app/(app)/[clientSlug]/search-visibility/actions";
-import { VisibilityCheckDrawer } from "@/components/VisibilityCheckDrawer";
+import { useVisibilityLog } from "@/components/VisibilityLogPanel";
 import type { Client } from "@/lib/api";
 import { presets } from "@/lib/bi";
 import type { Sv, SvDetail, SvTerm, SvWeek } from "@/lib/search-visibility";
@@ -612,8 +612,8 @@ export function SearchVisibility({
   const [removedKeys, setRemovedKeys] = useState<Record<string, boolean>>({});
   const [removingKey, setRemovingKey] = useState<string | null>(null);
   const [removeError, setRemoveError] = useState<string | null>(null);
-  const [checkDrawerOpen, setCheckDrawerOpen] = useState(false);
-  const [checkLogged, setCheckLogged] = useState(false);
+  const visibilityLog = useVisibilityLog();
+  const checkLogged = visibilityLog.saves > 0;
   const [detail, setDetail] = useState<SvDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [customOpen, setCustomOpen] = useState(false);
@@ -871,7 +871,7 @@ export function SearchVisibility({
 
           <button
             type="button"
-            onClick={() => setCheckDrawerOpen(true)}
+            onClick={() => visibilityLog.openLog({ defaultSummary: `Visibility check (${fullRange(from, to)})` })}
             className={`flex-none cursor-pointer rounded-full border px-3.5 py-2 text-xs font-semibold transition-colors ${
               checkLogged
                 ? "border-[#c6f2ed] bg-[#e6f7f5] text-[#00665f]"
@@ -1911,17 +1911,6 @@ export function SearchVisibility({
         </div>
       )}
 
-      <VisibilityCheckDrawer
-        open={checkDrawerOpen}
-        clientId={client.id}
-        clientSlug={client.slug}
-        defaultSummary={`Visibility check (${fullRange(from, to)})`}
-        onClose={() => setCheckDrawerOpen(false)}
-        onSaved={() => {
-          setCheckLogged(true);
-          router.refresh();
-        }}
-      />
     </section>
   );
 }

@@ -9,6 +9,7 @@ import type { LlmOverview, LlmResponseRow, LlmRunInfo, LlmSettings, MonthSov, Pa
 import { Markdown } from "@/components/bi/Markdown";
 import { SidePane } from "@/components/content/parts";
 import { Spinner } from "@/components/ui/Spinner";
+import { useVisibilityLog } from "@/components/VisibilityLogPanel";
 
 type Tab = "overview" | "prompts" | "setup";
 
@@ -1069,6 +1070,7 @@ function Setup({ client, settings }: { client: Client; settings: LlmSettings }) 
 
 export function LlmScreen({ client, overview, settings, error }: { client: Client; overview: LlmOverview | null; settings: LlmSettings | null; error: string | null }) {
   const router = useRouter();
+  const visibilityLog = useVisibilityLog();
   const [tab, setTab] = useState<Tab>("overview");
   const [pending, start] = useTransition();
   const [runError, setRunError] = useState<string | null>(null);
@@ -1117,6 +1119,17 @@ export function LlmScreen({ client, overview, settings, error }: { client: Clien
           </p>
         </div>
         <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => visibilityLog.openLog()}
+            className={`flex-none cursor-pointer rounded-full border px-3.5 py-2 text-xs font-semibold transition-colors ${
+              visibilityLog.saves > 0
+                ? "border-[#c6f2ed] bg-[#e6f7f5] text-[#00665f]"
+                : "border-[#d3d7d9] bg-white text-[#223540] hover:border-[#e6f7f5] hover:bg-[#e6f7f5]"
+            }`}
+          >
+            {visibilityLog.saves > 0 ? "Visibility check logged ✓" : "Log visibility check"}
+          </button>
           {overview && overview.runs.length > 1 ? (
             <select
               value={run?.id ?? ""}

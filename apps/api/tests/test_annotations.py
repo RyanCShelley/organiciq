@@ -134,3 +134,24 @@ def test_post_visibility_check_annotation_is_unmeasured(client, db, client_a, ad
     entry = next(e for e in body["entries"] if e["id"] == row_id)
     assert entry["type"] == "visibility_check"
     assert entry["type_label"] == "Visibility check"
+
+
+def test_visibility_check_can_be_edited_in_place(client, db, client_a, admin_user):
+    from app.models.annotation import Annotation
+    from tests.conftest import client_header
+
+    headers = client_header(client_a.id, admin_user.email)
+    row_id = client.post("/v2/annotations", json={"date": "2026-12-17", "description": "Visibility check", "notes": "Search visibility:\n10 of 18 on the map.", "type": "visibility_check"}, headers=headers).json()["id"]
+
+    edited = client.patch(f"/v2/annotations/{row_id}", json={"date": "2026-12-18", "description": "Visibility check, updated", "notes": "Search visibility:\n10 of 18 on the map.\n\nLLM visibility:\nNamed by two engines."}, headers=headers)
+    assert edited.status_code == 200
+    body = edited.json()
+    assert (body["date"], body["description"]) == ("2026-12-18", "Visibility check, updated")
+    assert "LLM visibility" in body["notes"]
+    # The same entry was changed: no second one was written.
+    assert db.query(Annotation).filter(Annotation.client_id == client_a.id).count() == 1
+
+    # A measured entry keeps its date and headline: its 28 days are counted from them.
+    event_id = client.post("/v2/annotations", json={"date": "2026-12-01", "description": "Trade show", "type": "event"}, headers=headers).json()["id"]
+    assert client.patch(f"/v2/annotations/{event_id}", json={"date": "2026-12-02"}, headers=headers).status_code == 400
+    assert client.patch(f"/v2/annotations/{event_id}", json={"notes": "Booth 12"}, headers=headers).status_code == 200
