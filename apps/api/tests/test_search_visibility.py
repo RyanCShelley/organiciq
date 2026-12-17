@@ -8,7 +8,7 @@ from decimal import Decimal
 import pytest
 
 from app.models.bing_stats import FactBingQueryStat
-from app.models.gsc import FactGscQueryPage
+from app.models.gsc import FactGscDaily, FactGscQueryPage
 from app.models.seranking import FactSerCompetitorKeyword, FactSerRanking
 from app.models.watchlist import WatchlistBucket, WatchlistKeyword
 from app.services import google_updates
@@ -330,3 +330,84 @@ def test_site_series_include_all_clicks_beyond_watchlist(client, db, client_a, a
     assert out["google_site_series"][0]["clicks"] == 42
     assert out["bing_series"][0]["clicks"] == 1
     assert out["bing_site_series"][0]["clicks"] == 26
+
+
+def daily(db, client, day, impressions, clicks):
+    db.add(FactGscDaily(client_id=client.id, gsc_site_url="sc-domain:shop.example", date=day, impressions=Decimal(impressions), clicks=Decimal(clicks), ctr=Decimal(0), average_position=Decimal(9)))
+
+
+def bing(db, client, week, query, impressions, clicks, position):
+    db.add(FactBingQueryStat(client_id=client.id, week_start=week, query=query, query_key=query, impressions=impressions, clicks=clicks, avg_impression_position=Decimal(str(position))))
+
+
+def seed_all_search(db, client_a):
+    """Five listed Google searches this period, one of them a brand search; two in Bing."""
+    watch(db, client_a, "Sunscreen", "natural sunscreen", "tanning oil")
+    gsc(db, client_a, date(2026, 10, 6), "natural sunscreen", 200, 4.0, clicks=20)
+    gsc(db, client_a, date(2026, 10, 7), "reef safe sunscreen", 300, 8.0, clicks=30)
+    gsc(db, client_a, date(2026, 10, 7), "zinc stick", 50, 22.0, clicks=0)
+    gsc(db, client_a, date(2026, 10, 8), "barely seen", 4, 1.0, clicks=0)  # too few impressions to count as page one
+    gsc(db, client_a, date(2026, 10, 8), f"{client_a.client_name.lower()} reviews", 80, 1.2, clicks=40)
+    gsc(db, client_a, date(2026, 9, 10), "reef safe sunscreen", 100, 12.0, clicks=5)
+    daily(db, client_a, date(2026, 10, 6), 900, 120)  # the property saw more than the listed searches add up to
+    daily(db, client_a, date(2026, 9, 10), 400, 50)
+    bing(db, client_a, date(2026, 10, 5), "natural sunscreen", 40, 2, 14.0)
+    bing(db, client_a, date(2026, 10, 19), "kids sunscreen", 60, 6, 3.0)
+    bing(db, client_a, date(2026, 9, 14), "kids sunscreen", 30, 1, 9.0)
+    db.commit()
+
+
+def test_all_search_counts_every_term_with_site_totals_and_a_brand_split(client, db, client_a, admin_user):
+    seed_all_search(db, client_a)
+    out = get(client, client_a, admin_user).json()["all_search"]
+    g = out["google"]
+    assert g["site_totals"] is True
+    assert (g["now"]["clicks"], g["now"]["impressions"]) == (120, 900)  # the property's totals, not the listed sum
+    assert (g["now"]["listed_clicks"], g["now"]["listed_impressions"]) == (90, 634)
+    assert (g["now"]["terms"], g["now"]["page_one"]) == (5, 3)
+    assert (g["before"]["clicks"], g["before"]["terms"]) == (50, 1)
+    assert (g["brand"]["now"]["terms"], g["brand"]["now"]["clicks"]) == (1, 40)
+    assert (g["non_brand"]["now"]["terms"], g["non_brand"]["now"]["clicks"], g["non_brand"]["now"]["page_one"]) == (4, 50, 2)
+    b = out["bing"]
+    assert (b["now"]["terms"], b["now"]["page_one"], b["now"]["clicks"], b["now"]["impressions"]) == (2, 1, 8, 100)
+    assert (b["before"]["clicks"], b["from"], b["to"]) == (1, "2026-10-05", "2026-10-25")
+    w = out["watchlist"]
+    assert (w["terms"], w["google"]["clicks"], w["google"]["page_one"], w["bing"]["clicks"]) == (2, 20, 1, 2)
+
+
+def test_all_search_is_not_narrowed_by_a_topic_and_sums_listed_searches_without_site_totals(client, db, client_a, admin_user):
+    b = watch(db, client_a, "Sunscreen", "natural sunscreen")
+    gsc(db, client_a, date(2026, 10, 6), "natural sunscreen", 200, 4.0, clicks=20)
+    gsc(db, client_a, date(2026, 10, 7), "reef safe sunscreen", 300, 8.0, clicks=30)
+    db.commit()
+    out = get(client, client_a, admin_user, bucket=str(b.id)).json()
+    g = out["all_search"]["google"]
+    assert g["site_totals"] is False
+    assert (g["now"]["clicks"], g["now"]["terms"]) == (50, 2)
+    assert out["now"]["clicks"] == 20  # the watchlist part still is
+
+
+def test_the_terms_behind_a_number(client, db, client_a, admin_user):
+    seed_all_search(db, client_a)
+    page_one = get(client, client_a, admin_user, "/v2/search-visibility/all-terms", engine="google", metric="page_one", scope="non_brand").json()
+    assert [t["query"] for t in page_one["terms"]] == ["reef safe sunscreen", "natural sunscreen"]
+    assert [t["watched"] for t in page_one["terms"]] == [False, True]
+    brand = get(client, client_a, admin_user, "/v2/search-visibility/all-terms", engine="google", scope="brand").json()
+    assert brand["total"] == 1 and brand["terms"][0]["brand"] is True
+    bing_terms = get(client, client_a, admin_user, "/v2/search-visibility/all-terms", engine="bing", metric="clicks").json()
+    assert [(t["query"], t["clicks"]) for t in bing_terms["terms"]] == [("kids sunscreen", 6), ("natural sunscreen", 2)]
+    assert get(client, client_a, admin_user, "/v2/search-visibility/all-terms", engine="yahoo").status_code == 422
+
+
+def test_the_weekly_site_line_uses_the_property_totals_when_they_exist(client, db, client_a, admin_user):
+    seed_all_search(db, client_a)
+    out = get(client, client_a, admin_user).json()
+    week = next(w for w in out["google_site_series"] if w["week"] == "2026-10-05")
+    assert (week["clicks"], week["impressions"]) == (120, 900)
+
+
+def test_brand_words_come_from_the_name_and_the_site_even_when_the_domain_is_a_full_address(db, client_a):
+    from app.decisions.visibility_candidates import brand_keys
+
+    client_a.client_name, client_a.domain, client_a.brand_aliases = "Acme Soap", "https://www.acme-soap.com/", ["Acme"]
+    assert brand_keys(client_a) == ["acme", "acme soap"]

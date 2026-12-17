@@ -31,6 +31,8 @@ class ClientLlmSettings(Base):
     competitors: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     #: How often daily_sync schedules automatic runs: daily | weekly | monthly.
     check_cadence: Mapped[str] = mapped_column(String(16), nullable=False, default="weekly", server_default="weekly")
+    #: Also ask each platform with web search off. Off for a client whose memory answers say nothing worth the calls.
+    ask_memory: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
@@ -67,6 +69,10 @@ class LlmResponse(Base):
     topic_cluster: Mapped[str | None] = mapped_column(String(160), nullable=True)
     keyword: Mapped[str | None] = mapped_column(String(400), nullable=True)
     platform: Mapped[str] = mapped_column(String(32), nullable=False)
+    #: search (the platform's web search was on) | memory (it was off: what the model says from training alone).
+    reading: Mapped[str] = mapped_column(String(16), nullable=False, default="search", server_default="search")
+    #: The model that answered. Null on answers from before this was recorded.
+    model: Mapped[str | None] = mapped_column(String(64), nullable=True)
     #: Cited + Mentioned | Cited | Mentioned | Not visible | Named in prompt | Error
     visibility_type: Mapped[str | None] = mapped_column(String(24), nullable=True)
     #: The prompt itself names the brand, so a mention proves nothing; only a citation of the site counts.

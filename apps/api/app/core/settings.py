@@ -72,6 +72,11 @@ class Settings(BaseSettings):
     perplexity_api_key: str = ""
     gemini_api_key: str = ""
     anthropic_api_key: str = ""
+    #: The model each AI platform is asked with. Empty means the default in `llm_visibility.platforms`.
+    llm_model_openai: str = ""
+    llm_model_perplexity: str = ""
+    llm_model_gemini: str = ""
+    llm_model_anthropic: str = ""
     #: What questions asked of one client's data may cost in a calendar month (Ask the data). Past it, questions are refused until next month.
     ask_monthly_cap_usd: float = 20.0
     # Daily refresh for mapped client integrations (UTC hour, overlapping lookback window).

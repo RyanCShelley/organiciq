@@ -104,6 +104,11 @@ function Overview({ client, data }: { client: Client; data: LlmOverview }) {
   const s = data.summary!;
   const trend = data.trend ?? [];
   const [showBrandPrompts, setShowBrandPrompts] = useState(false);
+  // Memory answers sit beside the search ones only where the run asked both ways.
+  const memoryBy = new Map((data.readings ?? []).filter((r) => r.memory && r.search).map((r) => [r.platform, r.memory!]));
+  const hasMemory = memoryBy.size > 0;
+  // The first run where every platform searched, after runs where they did not.
+  const searchFrom = trend.findIndex((t, i) => i > 0 && t.all_search === true && trend[i - 1].all_search === false);
   return (
     <div className="space-y-6">
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -137,14 +142,20 @@ function Overview({ client, data }: { client: Client; data: LlmOverview }) {
 
       <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
         <h3 className="text-sm font-semibold">Performance by platform</h3>
+        {hasMemory ? (
+          <p className="mt-1 text-xs text-[var(--text-secondary)]">
+            The figures count answers with web search on, the way a person using the app sees them. From memory is how many answers named the brand with search off.
+          </p>
+        ) : null}
         <div className="mt-2 overflow-x-auto">
-          <table className="w-full min-w-[34rem] text-left text-sm">
+          <table className="w-full min-w-[40rem] text-left text-sm">
             <thead className="text-xs uppercase tracking-wide text-[var(--text-tertiary)]">
               <tr>
                 <th className="py-1 pr-3 font-medium">Platform</th>
                 <th className="px-3 py-1 text-right font-medium">Visibility rate</th>
                 <th className="px-3 py-1 text-right font-medium">Mentions</th>
                 <th className="px-3 py-1 text-right font-medium">Citations</th>
+                {hasMemory ? <th className="px-3 py-1 text-right font-medium" title="How often the brand was named with web search off: what the model says from training alone.">From memory</th> : null}
                 <th className="px-3 py-1 text-right font-medium">Avg rank</th>
                 <th className="py-1 pl-3 font-medium">Answers</th>
               </tr>
@@ -161,6 +172,11 @@ function Overview({ client, data }: { client: Client; data: LlmOverview }) {
                   <td className="px-3 py-2 text-right tabular-nums">{pct(p.visibility_rate.current)} <Delta pair={p.visibility_rate} percent /></td>
                   <td className="px-3 py-2 text-right tabular-nums">{p.mentions.current} <Delta pair={p.mentions} /></td>
                   <td className="px-3 py-2 text-right tabular-nums">{p.citations.current} <Delta pair={p.citations} /></td>
+                  {hasMemory ? (
+                    <td className="px-3 py-2 text-right tabular-nums text-[var(--text-secondary)]">
+                      {memoryBy.get(p.platform) ? `${memoryBy.get(p.platform)!.mentioned} of ${memoryBy.get(p.platform)!.answers}` : "–"}
+                    </td>
+                  ) : null}
                   <td className="px-3 py-2 text-right tabular-nums">{p.avg_brand_rank.current ?? "–"}</td>
                   <td className="py-2 pl-3 text-xs text-[var(--text-secondary)]">
                     {p.by_type.cited_mentioned} cited + mentioned, {p.by_type.cited} cited, {p.by_type.mentioned} mentioned, {p.by_type.not_visible} not visible
@@ -272,14 +288,19 @@ function Overview({ client, data }: { client: Client; data: LlmOverview }) {
         <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
           <h3 className="text-sm font-semibold">Visibility rate by run</h3>
           <div className="mt-3 flex items-end gap-2" style={{ height: "6rem" }}>
-            {trend.map((t) => (
-              <div key={t.run_id} className="flex flex-1 flex-col items-center justify-end gap-1">
+            {trend.map((t, i) => (
+              <div key={t.run_id} className={`flex flex-1 flex-col items-center justify-end gap-1 ${i === searchFrom ? "border-l-2 border-dashed border-[var(--text-tertiary)] pl-1" : ""}`}>
                 <span className="text-xs tabular-nums">{pct(t.visibility_rate)}</span>
                 <div className="w-full rounded-t bg-[var(--brand-teal)]" style={{ height: `${Math.max(4, t.visibility_rate * 70)}px` }} />
                 <span className="text-[0.65rem] text-[var(--text-tertiary)]">{new Date(t.started_at).toLocaleDateString("en-US", { month: "short", day: "numeric" })}</span>
               </div>
             ))}
           </div>
+          {searchFrom > 0 ? (
+            <p className="mt-2 text-xs text-[var(--text-secondary)]">
+              Search turned on, models changed: from {new Date(trend[searchFrom].started_at).toLocaleDateString("en-US", { month: "short", day: "numeric" })} (the dashed line) every platform is asked with web search on and a newer model. Runs before it counted ChatGPT, Gemini and Claude from memory, so the two sides do not compare directly.
+            </p>
+          ) : null}
         </div>
       ) : null}
 
@@ -519,18 +540,25 @@ function visibilityChipClass(visibility: string | null): string {
 
 function PromptsTab({ client, data, run }: { client: Client; data: LlmOverview; run: LlmRunInfo }) {
   const [rows, setRows] = useState<LlmResponseRow[] | null>(null);
+  /** The memory answer beside each counted search answer, by prompt and platform. */
+  const [memory, setMemory] = useState<Map<string, LlmResponseRow>>(new Map());
   const [error, setError] = useState<string | null>(null);
   const [platform, setPlatform] = useState("all");
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState<string | null>(null);
+  const [memoryOpen, setMemoryOpen] = useState<Set<string>>(new Set());
   useEffect(() => {
     let live = true;
     setRows(null);
     setError(null);
     llmResponsesAction(client.id, run.id).then((r) => {
       if (!live) return;
-      if (r.ok) setRows(r.value);
-      else setError(r.error);
+      if (r.ok) {
+        // One answer per platform is the one the figures count: the search answer, or the memory one in a run from before search was on.
+        const searched = new Set(r.value.filter((a) => a.reading !== "memory").map((a) => a.platform));
+        setRows(r.value.filter((a) => a.reading !== "memory" || !searched.has(a.platform)));
+        setMemory(new Map(r.value.filter((a) => a.reading === "memory" && searched.has(a.platform)).map((a) => [`${a.query}|${a.platform}`, a])));
+      } else setError(r.error);
     });
     return () => {
       live = false;
@@ -717,6 +745,14 @@ function PromptsTab({ client, data, run }: { client: Client; data: LlmOverview; 
                                       <div className="flex items-center gap-2 font-semibold">
                                         <EngineIcon platform={r.platform} className={`h-4 w-4 ${engineColor(r.platform)}`} />
                                         <span>{r.platform}</span>
+                                        {r.reading ? (
+                                          <span
+                                            className="rounded-full bg-[var(--bg)] px-2 py-0.5 text-xs font-medium text-[var(--text-secondary)]"
+                                            title={`${r.reading === "search" ? "Answered with web search on." : "Answered from memory, with web search off."}${r.model ? ` Model: ${r.model}.` : ""}`}
+                                          >
+                                            {r.reading === "search" ? "Search" : "Memory"}
+                                          </span>
+                                        ) : null}
                                         {r.brand_rank != null ? <span className="text-xs font-normal text-[var(--text-secondary)]">Rank #{r.brand_rank}</span> : null}
                                         {r.position && r.position !== "Not mentioned" ? <span className="text-xs font-normal text-[var(--text-tertiary)]">{r.position}</span> : null}
                                       </div>
@@ -743,6 +779,39 @@ function PromptsTab({ client, data, run }: { client: Client; data: LlmOverview; 
                                         {r.cited_urls.length ? `Cited: ${r.cited_urls.join(", ")}` : ""}
                                       </p>
                                     ) : null}
+                                    {(() => {
+                                      const key = `${r.query}|${r.platform}`;
+                                      const m = memory.get(key);
+                                      if (!m) return null;
+                                      const shown = memoryOpen.has(key);
+                                      const toggle = () => {
+                                        const next = new Set(memoryOpen);
+                                        if (shown) next.delete(key);
+                                        else next.add(key);
+                                        setMemoryOpen(next);
+                                      };
+                                      return (
+                                        <div className="mt-3 border-t border-[var(--border)] pt-2">
+                                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                                            <button type="button" onClick={toggle} className="font-semibold text-[var(--brand-dark)] underline">
+                                              {shown ? "Hide" : "Show memory answer"}
+                                            </button>
+                                            <span className="text-[var(--text-tertiary)]">
+                                              From memory: {m.error ? "no answer" : `${m.brand_mentioned ? "names the brand" : "does not name the brand"}`}
+                                            </span>
+                                          </div>
+                                          {shown ? (
+                                            m.error ? (
+                                              <p className="mt-2 text-xs text-red-800">{m.error}</p>
+                                            ) : (
+                                              <div className="mt-2 text-[var(--text-secondary)]">
+                                                {m.answer ? <Markdown text={m.answer} /> : <p className="text-xs text-[var(--text-tertiary)]">No answer was kept.</p>}
+                                              </div>
+                                            )
+                                          ) : null}
+                                        </div>
+                                      );
+                                    })()}
                                   </div>
                                 ))}
                             </div>
@@ -987,6 +1056,7 @@ function Setup({ client, settings }: { client: Client; settings: LlmSettings }) 
   const [brand, setBrand] = useState(settings.brand_name);
   const [patterns, setPatterns] = useState(settings.brand_patterns.join(", "));
   const [cadence, setCadence] = useState<"daily" | "weekly" | "monthly">(settings.check_cadence ?? "weekly");
+  const [askMemory, setAskMemory] = useState(settings.ask_memory ?? true);
   const [comps, setComps] = useState(settings.competitors.map((c) => ({ ...c, text: c.patterns.join(", ") })));
   const [message, setMessage] = useState<string | null>(null);
   const [pending, start] = useTransition();
@@ -998,6 +1068,7 @@ function Setup({ client, settings }: { client: Client; settings: LlmSettings }) 
         brand_patterns: split(patterns),
         competitors: comps.map((c) => ({ domain: c.domain, name: c.name, patterns: split(c.text) })),
         check_cadence: cadence,
+        ask_memory: askMemory,
       });
       setMessage(r.ok ? "Saved." : r.error);
       if (r.ok) router.refresh();
@@ -1016,6 +1087,7 @@ function Setup({ client, settings }: { client: Client; settings: LlmSettings }) 
           {settings.platforms.map((p) => (
             <li key={p.key} className={`rounded px-2 py-0.5 font-semibold ${p.enabled ? "bg-green-100 text-green-800" : "bg-[var(--bg)] text-[var(--text-tertiary)]"}`}>
               {p.name} {p.enabled ? "ready" : "no API key"}
+              {p.enabled && p.model ? <span className="font-normal"> · {p.model} · {(p.readings ?? []).slice().reverse().join(" and ")}</span> : null}
             </li>
           ))}
         </ul>
@@ -1042,6 +1114,16 @@ function Setup({ client, settings }: { client: Client; settings: LlmSettings }) 
           </select>
           <span className="mt-1 block text-xs text-[var(--text-tertiary)]">
             Controls how often automatic runs are scheduled for this client.
+          </span>
+        </label>
+        <label className="mt-4 flex max-w-xl items-start gap-2">
+          <input type="checkbox" checked={askMemory} onChange={(e) => setAskMemory(e.target.checked)} className="mt-1" />
+          <span>
+            <span className="font-semibold">Also ask from memory</span>
+            <span className="mt-1 block text-xs text-[var(--text-tertiary)]">
+              Asks ChatGPT, Gemini and Claude a second time with web search off, to see whether the brand is in what the model learned. Turn it off for a small site
+              where the models have little to say from memory. Search answers and every figure stay the same; a run makes fewer calls. Takes effect on the next run, after Save.
+            </span>
           </span>
         </label>
         <h3 className="mt-5 font-semibold">How to spot the brand</h3>

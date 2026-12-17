@@ -68,7 +68,7 @@ SYNCED = (
     "ads_daily", "ads_market_daily", "ads_search_terms", "ads_lsa_leads",
 )
 SETUP = (
-    "llm_responses", "llm_runs", "engine_tasks", "engine_actions", "client_focuses", "watchlist_keywords",
+    "llm_responses", "llm_runs", "engine_tasks", "engine_actions", "client_focuses", "watch_suggestions", "watchlist_keywords",
     "watchlist_buckets", "client_llm_prompts", "client_llm_settings", "client_completion_patterns",
     "client_conversion_pages", "conversion_definitions", "lead_exclusions", "baseline_versions", "monthly_records", "decision_thresholds",
     "constraint_overrides", "excluded_pages", "client_page_stages", "keyword_targets", "watch_targets",

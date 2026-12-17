@@ -21,6 +21,29 @@ VISIBLE = ("Cited + Mentioned", "Cited", "Mentioned")
 CODES = {"Cited + Mentioned": "C+M", "Cited": "C", "Mentioned": "M"}
 
 
+def headline(rows: Iterable[Any]) -> list[Any]:
+    """The answers every figure is worked out from: one reading per platform in a run.
+
+    Where a platform was asked with web search on, that is the reading, since it is what a person using the app sees. Its
+    memory answers from the same run are kept out, so nothing is counted twice. Runs from before search was switched on
+    have only memory answers for ChatGPT, Gemini and Claude, and those still count for those runs.
+    """
+    rows = list(rows)
+    searched = {(getattr(r, "run_id", None), r.platform) for r in rows if getattr(r, "reading", "search") == "search"}
+    return [r for r in rows if getattr(r, "reading", "search") == "search" or (getattr(r, "run_id", None), r.platform) not in searched]
+
+
+def reading_comparison(rows: Iterable[Any]) -> list[dict[str, Any]]:
+    """Each platform's memory and search readings side by side, for a run that has both."""
+    by: dict[str, dict[str, dict[str, int]]] = {}
+    for r in _valid(rows):
+        cell = by.setdefault(r.platform, {}).setdefault(getattr(r, "reading", "search"), {"answers": 0, "mentioned": 0, "cited": 0})
+        cell["answers"] += 1
+        cell["mentioned"] += bool(r.brand_mentioned)
+        cell["cited"] += bool(r.url_cited)
+    return [{"platform": p, "memory": v.get("memory"), "search": v.get("search")} for p, v in sorted(by.items())]
+
+
 def _valid(rows: Iterable[Any]) -> list[Any]:
     """Answers that say something about discovery: not errors, and not prompts that already named the brand."""
     return [r for r in rows if r.visibility_type and r.visibility_type != "Error" and not getattr(r, "asked_by_name", False)]
@@ -218,8 +241,13 @@ def summary(current: list[Any], previous: list[Any] | None, prev_scale: float = 
     }
 
 
-def _rows(db: Session, run_id: UUID) -> list[LlmResponse]:
+def _all_rows(db: Session, run_id: UUID) -> list[LlmResponse]:
+    """Every answer in a run, both readings."""
     return db.query(LlmResponse).filter(LlmResponse.run_id == run_id).all()
+
+
+def _rows(db: Session, run_id: UUID) -> list[LlmResponse]:
+    return headline(_all_rows(db, run_id))
 
 
 def _month_bounds(month: str) -> tuple[datetime, datetime]:
@@ -332,8 +360,14 @@ def overview(db: Session, client: Client, brand: str, run_id: UUID | None = None
 
     trend = []
     for r in reversed(runs):
-        s = summary(_rows(db, r.id), None)
-        trend.append({"run_id": str(r.id), "started_at": r.started_at.isoformat(), "visibility_rate": s["visibility_rate"]["current"], "mentions": s["mentions"]["current"], "citations": s["citations"]["current"]})
+        rows = _rows(db, r.id)
+        s = summary(rows, None)
+        trend.append({
+            "run_id": str(r.id), "started_at": r.started_at.isoformat(), "visibility_rate": s["visibility_rate"]["current"],
+            "mentions": s["mentions"]["current"], "citations": s["citations"]["current"],
+            # Every platform was asked with web search on. False for runs from when only Perplexity searched.
+            "all_search": bool(rows) and all(x.reading == "search" for x in rows),
+        })
 
     errors = Counter((r.platform, r.error) for r in cur_rows if r.visibility_type == "Error")
     return {
@@ -345,6 +379,7 @@ def overview(db: Session, client: Client, brand: str, run_id: UUID | None = None
         "share_of_voice": share_of_voice(cur_rows, prev_rows, brand),
         "queries": queries,
         "brand_check": brand_check(cur_rows),
+        "readings": reading_comparison(_all_rows(db, run.id)),
         "movers": movers(queries),
         "trend": trend,
         "errors": [{"platform": p, "message": m, "count": n} for (p, m), n in errors.most_common(5)],
@@ -352,15 +387,20 @@ def overview(db: Session, client: Client, brand: str, run_id: UUID | None = None
     }
 
 
-def run_responses(db: Session, run: LlmRun) -> list[dict[str, Any]]:
-    """The full run: every prompt on every platform, with the answer as given."""
-    rows = sorted(_rows(db, run.id), key=lambda r: (r.topic_cluster or "", r.query_text, r.platform))
+def run_responses(db: Session, run: LlmRun, *, both_readings: bool = False) -> list[dict[str, Any]]:
+    """The full run: every prompt on every platform, with the answer as given.
+
+    One answer per platform, the one the figures count, unless `both_readings` asks for the memory answers as well.
+    """
+    rows = sorted(_all_rows(db, run.id) if both_readings else _rows(db, run.id), key=lambda r: (r.topic_cluster or "", r.query_text, r.platform, r.reading != "search"))
     return [
         {
             "query": r.query_text,
             "keyword": r.keyword,
             "topic_cluster": r.topic_cluster,
             "platform": r.platform,
+            "reading": r.reading,
+            "model": r.model,
             "visibility": r.visibility_type,
             "asked_by_name": bool(r.asked_by_name),
             "brand_mentioned": bool(r.brand_mentioned),

@@ -37,7 +37,7 @@ def _runs(db: Session, client_id: UUID, first: date | None, last: date) -> list[
 
 
 def _responses(db: Session, run_ids: list[UUID]) -> list[LlmResponse]:
-    return db.query(LlmResponse).filter(LlmResponse.run_id.in_(run_ids)).all() if run_ids else []
+    return llm_report.headline(db.query(LlmResponse).filter(LlmResponse.run_id.in_(run_ids)).all()) if run_ids else []
 
 
 def _shares(rows: list[Any]) -> dict[str, Any] | None:

@@ -140,7 +140,7 @@ def _latest_runs(db: Session, client: Client, end: date):
 
 def ai_mentions(db: Session, client: Client, end: date) -> dict[str, Any] | None:
     """How often the AI platforms name or cite the brand: the latest finished run up to the end of the range, against the run before it."""
-    from app.llm_visibility.report import _valid
+    from app.llm_visibility.report import _valid, headline
     from app.models.llm_visibility import LlmResponse
 
     runs = _latest_runs(db, client, end)
@@ -148,7 +148,7 @@ def ai_mentions(db: Session, client: Client, end: date) -> dict[str, Any] | None
         return None
 
     def rates(run) -> dict[str, Any]:
-        rows = _valid(db.query(LlmResponse).filter(LlmResponse.run_id == run.id, LlmResponse.client_id == client.id).all())
+        rows = _valid(headline(db.query(LlmResponse).filter(LlmResponse.run_id == run.id, LlmResponse.client_id == client.id).all()))
         by: dict[str, dict[str, int]] = {}
         for r in rows:
             p = by.setdefault(r.platform, {"checks": 0, "mentioned": 0, "cited": 0})
@@ -269,14 +269,15 @@ def keyword_movement(db: Session, client: Client, start: date, end: date) -> dic
 def _attach_prompts(db: Session, client: Client, end: date, items: list[dict[str, Any]]) -> None:
     """Each keyword's watchlist volume and the AI prompt paired with it, and how the AI platforms answered that prompt in the
     latest run (named or cited the brand), against the run before."""
+    from app.llm_visibility.report import headline
     from app.models.llm_visibility import LlmResponse
     from app.models.watchlist import WatchlistKeyword
     from app.services.review_visibility import _term_ai, key_of
 
     watch = {key_of(k): (v, p) for k, v, p in db.query(WatchlistKeyword.keyword, WatchlistKeyword.volume, WatchlistKeyword.paired_ai_prompt).filter(WatchlistKeyword.client_id == client.id)}
     runs = _latest_runs(db, client, end)
-    rows = db.query(LlmResponse).filter(LlmResponse.run_id == runs[0].id, LlmResponse.client_id == client.id).all() if runs else []
-    prev = db.query(LlmResponse).filter(LlmResponse.run_id == runs[1].id, LlmResponse.client_id == client.id).all() if len(runs) > 1 else None
+    rows = headline(db.query(LlmResponse).filter(LlmResponse.run_id == runs[0].id, LlmResponse.client_id == client.id).all()) if runs else []
+    prev = headline(db.query(LlmResponse).filter(LlmResponse.run_id == runs[1].id, LlmResponse.client_id == client.id).all()) if len(runs) > 1 else None
     for item in items:
         volume, prompt = watch.get(key_of(item["keyword"]), (None, None))
         if item["volume"] is None and volume is not None:

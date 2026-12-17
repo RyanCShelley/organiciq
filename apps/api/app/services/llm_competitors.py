@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from sqlalchemy.orm import Session
 
 from app.models.client import Client
+from app.llm_visibility.report import headline
 from app.models.llm_visibility import LlmResponse, LlmRun
 from app.services.competitors import bare_domain
 
@@ -37,7 +38,7 @@ def seen_in_answers(db: Session, client: Client, listed_names: set[str]) -> dict
     platforms: dict[str, set[str]] = defaultdict(set)
     prompts: dict[str, set[str]] = defaultdict(set)
     domains: dict[str, Counter[str]] = defaultdict(Counter)
-    rows = db.query(LlmResponse).filter(LlmResponse.run_id == run.id, LlmResponse.client_id == client.id)
+    rows = headline(db.query(LlmResponse).filter(LlmResponse.run_id == run.id, LlmResponse.client_id == client.id).all())
     for row in rows:
         cited = {bare_domain(u) for u in row.cited_urls or [] if urlsplit(u).netloc}
         for brand in set(row.other_brands_mentioned or []):

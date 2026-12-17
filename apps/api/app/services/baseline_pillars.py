@@ -160,7 +160,7 @@ def _llm_pillar(db: Session, client: Client, end_date: date) -> dict[str, Any]:
             "citations": None,
             "share_of_voice_pct": None,
         }
-    rows = db.query(LlmResponse).filter(LlmResponse.run_id == run.id).all()
+    rows = llm_report.headline(db.query(LlmResponse).filter(LlmResponse.run_id == run.id).all())
     summary = llm_report.summary(rows, None)
     valid = [r for r in rows if not r.error and not r.asked_by_name]
     sov_pct = (

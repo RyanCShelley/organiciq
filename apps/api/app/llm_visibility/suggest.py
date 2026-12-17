@@ -110,7 +110,7 @@ def suggest(db: Session, client: Client, settings: ClientLlmSettings) -> dict[st
     if platform is None:
         raise SuggestError("No AI platform has an API key on this install, so nothing can write the questions.")
     try:
-        answer = platforms.ask(platform, build_request(db, client, settings, existing))
+        answer = platforms.write(platform, build_request(db, client, settings, existing))
     except platforms.PlatformError as exc:
         raise SuggestError(f"The model did not answer: {exc}") from exc
     data = _parse(answer.text)

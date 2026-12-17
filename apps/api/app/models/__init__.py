@@ -46,6 +46,7 @@ from app.models.monthly_review import MonthlyReviewSnapshot
 from app.models.llm_visibility import ClientLlmPrompt, ClientLlmSettings, LlmResponse, LlmRun
 from app.models.client_completion_pattern import ClientCompletionPattern
 from app.models.client_focus import ClientFocus
+from app.models.watch_suggestion import WatchSuggestion
 from app.models.watch_target import WatchTarget
 from app.models.watchlist import WatchlistBucket, WatchlistKeyword
 
@@ -55,6 +56,7 @@ __all__ = [
     "ClientLlmSettings",
     "LlmRun",
     "LlmResponse",
+    "WatchSuggestion",
     "WatchlistBucket",
     "WatchlistKeyword",
     "Tier",

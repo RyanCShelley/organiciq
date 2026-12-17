@@ -360,7 +360,9 @@ def _answer_signals(db: Session, client: Client) -> dict[str, Any] | None:
     run = db.query(LlmRun).filter(LlmRun.client_id == client.id, LlmRun.status == "completed").order_by(LlmRun.started_at.desc()).first()
     if run is None:
         return None
-    rows = [r for r in db.query(LlmResponse).filter(LlmResponse.run_id == run.id, LlmResponse.client_id == client.id).all() if r.visibility_type != "Error" and (r.full_response or "").strip()]
+    from app.llm_visibility.report import headline
+
+    rows = [r for r in headline(db.query(LlmResponse).filter(LlmResponse.run_id == run.id, LlmResponse.client_id == client.id).all()) if r.visibility_type != "Error" and (r.full_response or "").strip()]
     if not rows:
         return None
     saved = db.query(ClientLlmSettings.brand_name).filter(ClientLlmSettings.client_id == client.id).scalar()

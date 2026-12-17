@@ -15,7 +15,7 @@ import httpx
 from app.core.settings import get_settings
 from app.llm_visibility.platforms import MAX_TOKENS  # noqa: F401  (kept next to the other limits)
 
-EXTRACT_MODEL = "claude-haiku-4-5-20251001"
+EXTRACT_MODEL = "claude-haiku-5-5"
 EXTRACT_MAX_CHARS = 6000
 
 
@@ -143,7 +143,6 @@ def extract_other_brands(text: str, known: list[str]) -> list[str]:
             json={
                 "model": EXTRACT_MODEL,
                 "max_tokens": 512,
-                "temperature": 0,
                 "system": _EXTRACT_SYSTEM,
                 "messages": [{"role": "user", "content": prompt}],
             },

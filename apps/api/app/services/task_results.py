@@ -23,6 +23,7 @@ from app.decisions import visibility_candidates as vc
 from app.models.client import Client
 from app.models.engine_task import EngineTask
 from app.models.gsc import FactGscQueryPage
+from app.llm_visibility.report import headline
 from app.models.llm_visibility import LlmResponse, LlmRun
 from app.services import llm_evidence
 
@@ -65,7 +66,7 @@ def _ai(db: Session, client: Client, keyword: str, *, at_or_before: datetime | N
         return None
     prompt = " ".join(paired.paired_ai_prompt.split()).lower()
     rows = [
-        r for r in db.query(LlmResponse).filter(LlmResponse.run_id == run.id)
+        r for r in headline(db.query(LlmResponse).filter(LlmResponse.run_id == run.id).all())
         if r.visibility_type != "Error" and " ".join(r.query_text.split()).lower() == prompt
     ]
     if not rows:

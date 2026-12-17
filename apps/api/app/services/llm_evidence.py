@@ -12,6 +12,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.models.client import Client
+from app.llm_visibility.report import headline
 from app.models.llm_visibility import LlmResponse, LlmRun
 from app.models.watchlist import WatchlistKeyword
 
@@ -50,7 +51,7 @@ def for_search(db: Session, client: Client, search: str) -> dict[str, Any]:
     prompt = " ".join(keyword.paired_ai_prompt.split())
     rows = [
         r
-        for r in db.query(LlmResponse).filter(LlmResponse.run_id == run.id)
+        for r in headline(db.query(LlmResponse).filter(LlmResponse.run_id == run.id).all())
         if r.visibility_type != "Error" and " ".join(r.query_text.split()).lower() == prompt.lower()
     ]
     if not rows:

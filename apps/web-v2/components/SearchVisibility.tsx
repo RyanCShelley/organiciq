@@ -9,6 +9,8 @@ import {
   removeWatchlistKeywordAction,
   termDetailAction,
 } from "@/app/(app)/[clientSlug]/search-visibility/actions";
+import { AllSearch } from "@/components/search-visibility/AllSearch";
+import { WatchSuggestions } from "@/components/search-visibility/WatchSuggestions";
 import { useVisibilityLog } from "@/components/VisibilityLogPanel";
 import type { Client } from "@/lib/api";
 import { presets } from "@/lib/bi";
@@ -17,7 +19,7 @@ import type { Sv, SvDetail, SvTerm, SvWeek } from "@/lib/search-visibility";
 type SvTermWithId = SvTerm & { id?: string };
 
 type ViewMode = "overview" | "terms";
-type ChartMetric = "clicks" | "pos";
+type ChartMetric = "clicks" | "impr" | "pos";
 type TermFilter = "all" | "p1" | "mv" | "dis" | "ns";
 
 const shortDate = (iso: string | null | undefined) => {
@@ -118,11 +120,13 @@ function WeeklyOverviewChart({
   const plotW = W - PAD_L - PAD_R;
   const plotH = H - PAD_T - PAD_B;
 
-  const activeGSeries = metric === "clicks" && gSiteSeries && gSiteSeries.length > 0 ? gSiteSeries : gSeries;
-  const activeBSeries = metric === "clicks" && bSiteSeries && bSiteSeries.length > 0 ? bSiteSeries : bSeries;
+  const site = metric !== "pos";
+  const activeGSeries = site && gSiteSeries && gSiteSeries.length > 0 ? gSiteSeries : gSeries;
+  const activeBSeries = site && bSiteSeries && bSiteSeries.length > 0 ? bSiteSeries : bSeries;
+  const valueOf = (s: SvWeek) => (metric === "clicks" ? s.clicks : metric === "impr" ? s.impressions : s.position);
 
-  const gVals = activeGSeries.map((s) => (metric === "clicks" ? (hasGsc ? s.clicks : null) : s.position));
-  const bVals = activeBSeries.map((s) => (metric === "clicks" ? s.clicks : s.position));
+  const gVals = activeGSeries.map((s) => (site && !hasGsc ? null : valueOf(s)));
+  const bVals = activeBSeries.map(valueOf);
   const allNums = [...gVals, ...bVals].filter((v): v is number => v != null);
 
   const minV = metric === "pos" ? Math.max(1, Math.floor(Math.min(...(allNums.length ? allNums : [1])))) : 0;
@@ -244,13 +248,14 @@ function WeeklyOverviewChart({
     <div className="flex flex-col gap-2.5 rounded-xl border border-[#ececec] bg-white p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="font-[var(--font-heading)] text-base font-bold text-[#0a0c0f]">
-          {metric === "clicks" ? "Weekly clicks" : "Weekly average position"}
+          {metric === "clicks" ? "Weekly clicks" : metric === "impr" ? "Weekly impressions" : "Weekly average position"}
         </div>
         <div className="flex gap-0.5 rounded-full bg-[#f1f3f4] p-[3px]">
           {(
             [
               { id: "clicks", label: "Clicks" },
-              { id: "pos", label: "Avg position" },
+              { id: "impr", label: "Impressions" },
+              { id: "pos", label: "Watchlist position" },
             ] as const
           ).map((m) => (
             <button
@@ -491,7 +496,7 @@ function WeeklyOverviewChart({
           {metric === "pos" && bingSeriesScope === "site" ? "Bing (site-wide)" : "Bing"}
         </span>
         <span className="text-[#7a838c]">
-          · {metric === "clicks" ? "All site clicks" : "Watchlist avg position"}
+          · {metric === "clicks" ? "All search clicks" : metric === "impr" ? "All search impressions" : "Watchlist average position"}
         </span>
         {updateBands.length > 0 ? (
           <span className="inline-flex items-center gap-1.5">
@@ -607,8 +612,6 @@ export function SearchVisibility({
   const [query, setQuery] = useState("");
   const [matrixShowAll, setMatrixShowAll] = useState(false);
   const [selectedTermKey, setSelectedTermKey] = useState<string>(data?.terms[0]?.key ?? "");
-  const [addedHeroes, setAddedHeroes] = useState<Record<string, boolean>>({});
-  const [addingHeroKey, setAddingHeroKey] = useState<string | null>(null);
   const [removedKeys, setRemovedKeys] = useState<Record<string, boolean>>({});
   const [removingKey, setRemovingKey] = useState<string | null>(null);
   const [removeError, setRemoveError] = useState<string | null>(null);
@@ -683,23 +686,16 @@ export function SearchVisibility({
     router.push(`/${client.slug}/search-visibility?${qs.toString()}`);
   };
 
-  const handleAddHero = async (queryText: string, key: string) => {
-    setAddingHeroKey(key);
-    const defaultBucketId = data?.buckets[0]?.id ?? null;
+  /** Put a search on the watchlist, in the topic picked below or the first one. */
+  const watchTerm = async (queryText: string): Promise<boolean> => {
+    const bucketId = data?.buckets.find((b) => b.id === topicFilter)?.id ?? data?.buckets[0]?.id ?? null;
     const res = await addWatchlistKeywordAction(
       client.id,
-      {
-        keyword: queryText,
-        bucket_id: defaultBucketId,
-        bucket_name: defaultBucketId ? null : "General",
-      },
+      { keyword: queryText, bucket_id: bucketId, bucket_name: bucketId ? null : "General" },
       client.slug,
     );
-    setAddingHeroKey(null);
-    if (res.ok) {
-      setAddedHeroes((prev) => ({ ...prev, [key]: true }));
-      router.refresh();
-    }
+    if (res.ok) router.refresh();
+    return res.ok;
   };
 
   const handleRemoveTerm = async (term: SvTermWithId) => {
@@ -743,46 +739,49 @@ export function SearchVisibility({
 
   if (!data) return null;
 
-  const bingIsSiteWide = data.bing_series_scope === "site";
-  const bingTotalsNow = bingIsSiteWide ? data.bing_site.now : data.bing_now;
-  const bingTotalsBefore = bingIsSiteWide ? data.bing_site.before : data.bing_before;
+  // The watchlist part of the overview follows the topic picked; the all-search part never does.
+  const overviewTerms = topicFilteredTerms;
+  const serverScoped = topicFilter === (bucket || "");
+  const none = { text: "", color: "#7a838c" };
+  const showingDelta = hasGsc && serverScoped ? deltaDisplay(data.now.showing, data.before.showing) : none;
+  const p1Delta = hasGsc && serverScoped ? deltaDisplay(data.now.page_one, data.before.page_one) : none;
+  const posDelta = hasGsc && serverScoped ? deltaDisplay(data.now.position, data.before.position, { lowerIsBetter: true }) : none;
 
-  const combinedClicksNow = (hasGsc ? data.now.clicks : 0) + (data.sources.has_bing ? bingTotalsNow.clicks : 0);
-  const combinedClicksBefore = (hasGsc ? data.before.clicks : 0) + (data.sources.has_bing ? bingTotalsBefore.clicks : 0);
-  const clicksDelta =
-    hasGsc || data.sources.has_bing ? deltaDisplay(combinedClicksNow, combinedClicksBefore) : { text: "no data", color: "#7a838c" };
+  const wShowing = overviewTerms.filter((t) => t.google.impressions > 0).length;
+  const wP1 = overviewTerms.filter((t) => t.google.position != null && t.google.position <= 10).length;
+  const wPlaced = overviewTerms.filter((t) => t.google.position != null && t.google.impressions > 0);
+  const wPlacedImpressions = wPlaced.reduce((a, t) => a + t.google.impressions, 0);
+  const wAvg = wPlacedImpressions
+    ? wPlaced.reduce((a, t) => a + (t.google.position ?? 0) * t.google.impressions, 0) / wPlacedImpressions
+    : null;
+  const wClicksGoogle = overviewTerms.reduce((a, t) => a + t.google.clicks, 0);
+  const wClicksBing = overviewTerms.reduce((a, t) => a + t.bing.clicks, 0);
 
-  const showingDelta = hasGsc ? deltaDisplay(data.now.showing, data.before.showing) : { text: "no data", color: "#7a838c" };
-  const p1Delta = hasGsc ? deltaDisplay(data.now.page_one, data.before.page_one) : { text: "no data", color: "#7a838c" };
-  const posDelta = hasGsc
-    ? deltaDisplay(data.now.position, data.before.position, { lowerIsBetter: true })
-    : { text: "no data", color: "#7a838c" };
-
-  const distTotal = Math.max(1, data.terms_total);
+  const bandOf = (pos: number | null) =>
+    pos == null ? "none" : pos <= 3 ? "top3" : pos <= 10 ? "top10" : pos <= 20 ? "top20" : "beyond";
+  const distTotal = Math.max(1, overviewTerms.length);
   const distRows = [
     { key: "top3", label: "Top 3", color: "#223540" },
     { key: "top10", label: "4–10", color: "#00a99d" },
     { key: "top20", label: "11–20", color: "#909a9f" },
     { key: "beyond", label: "21+", color: "#c5cdd2" },
     { key: "none", label: "Not showing", color: "#e3e6e8" },
-  ].map((b) => {
-    const n = data.distribution.now[b.key] ?? 0;
-    const p = data.distribution.before[b.key] ?? 0;
+  ].map((d) => {
+    const n = overviewTerms.filter((t) => bandOf(t.google.position) === d.key).length;
+    const prev = overviewTerms.filter((t) => bandOf(t.google.position_before) === d.key).length;
     return {
-      ...b,
+      ...d,
       n,
-      p,
+      p: prev,
       w: `${Math.round((n / distTotal) * 100)}%`,
-      pw: `${Math.round((p / distTotal) * 100)}%`,
+      pw: `${Math.round((prev / distTotal) * 100)}%`,
     };
   });
 
-  const serShowing = activeTerms.filter((t) => t.ser.position != null).length;
-  const serP1 = activeTerms.filter((t) => t.ser.position != null && t.ser.position <= 10).length;
-  const serPosList = activeTerms.map((t) => t.ser.position).filter((v): v is number => v != null);
-  const serAvg = serPosList.length ? +(serPosList.reduce((a, b) => a + b, 0) / serPosList.length).toFixed(1) : null;
+  const serShowing = overviewTerms.filter((t) => t.ser.position != null).length;
+  const serP1 = overviewTerms.filter((t) => t.ser.position != null && t.ser.position <= 10).length;
 
-  const matrixTerms = [...activeTerms].sort((a, b) => (b.volume ?? -1) - (a.volume ?? -1));
+  const matrixTerms = [...overviewTerms].sort((a, b) => (b.volume ?? -1) - (a.volume ?? -1));
   const shownMatrix = matrixShowAll ? matrixTerms : matrixTerms.slice(0, 8);
 
   const topicStats = data.buckets
@@ -797,7 +796,7 @@ export function SearchVisibility({
     .filter((t) => t.n > 0)
     .sort((a, b) => b.share - a.share);
 
-  const mergedMoves = activeTerms
+  const mergedMoves = overviewTerms
     .flatMap((t) => {
       const out: {
         key: string;
@@ -865,7 +864,7 @@ export function SearchVisibility({
               </div>
             </div>
             <p className="mt-0.5 text-[13px] text-[#4a5560]">
-              Where your {data.terms_total} watchlist terms rank in Google and Bing, and what moved since the period before.
+              Everything the site shows for in Google and Bing, then how your {data.terms_total} watched terms sit inside it.
             </p>
           </div>
 
@@ -952,19 +951,21 @@ export function SearchVisibility({
               </form>
             ) : null}
 
-            <select
-              aria-label="Filter by topic"
-              value={topicFilter}
-              onChange={(e) => setTopicFilter(e.target.value)}
-              className="rounded-full border border-[#e3e6e8] bg-white px-3 py-1 text-xs font-semibold text-[#223540]"
-            >
-              <option value="">All topics</option>
-              {data.buckets.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
+            {view === "terms" ? (
+              <select
+                aria-label="Filter by topic"
+                value={topicFilter}
+                onChange={(e) => setTopicFilter(e.target.value)}
+                className="rounded-full border border-[#e3e6e8] bg-white px-3 py-1 text-xs font-semibold text-[#223540]"
+              >
+                <option value="">All topics</option>
+                {data.buckets.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            ) : null}
 
             <span className="text-xs text-[#7a838c]">{fullRange(from, to)} vs. the period before</span>
           </div>
@@ -1031,303 +1032,227 @@ export function SearchVisibility({
 
       {view === "overview" ? (
         <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4 pb-8">
-          <div className="space-y-4">
-            {/* 1. Four KPI cards */}
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-              <div className="flex flex-col gap-2 rounded-xl border border-[#ececec] bg-white px-[18px] py-4">
-                <div className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#7a838c]">Terms showing</div>
-                <div className="font-[var(--font-heading)] text-[30px] font-bold leading-none text-[#0a0c0f] tabular-nums">
-                  {hasGsc ? data.now.showing : "—"}
-                  <span className="ml-1.5 text-sm font-normal text-[#7a838c]">of {data.terms_total}</span>
-                </div>
-                <div className="text-xs font-semibold" style={{ color: showingDelta.color }}>
-                  {showingDelta.text}
-                </div>
-                <div className="text-xs text-[#7a838c]">Watchlist terms with Google impressions</div>
-              </div>
+          <div className="space-y-8">
+            <AllSearch
+              client={client}
+              from={from}
+              to={to}
+              data={data}
+              hasGsc={hasGsc}
+              onAdd={watchTerm}
+              chart={
+                <WeeklyOverviewChart
+                  weeks={data.weeks}
+                  gSeries={data.series}
+                  gSiteSeries={data.google_site_series}
+                  bSeries={data.bing_series}
+                  bSiteSeries={data.bing_site_series}
+                  bingSeriesScope={data.bing_series_scope}
+                  updates={data.updates}
+                  annotations={data.annotations}
+                  metric={metric}
+                  hasGsc={hasGsc}
+                  onMetricChange={setMetric}
+                />
+              }
+            />
 
-              <div className="flex flex-col gap-2 rounded-xl border border-[#ececec] bg-white px-[18px] py-4">
-                <div className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#7a838c]">On page one</div>
-                <div className="font-[var(--font-heading)] text-[30px] font-bold leading-none text-[#0a0c0f] tabular-nums">
-                  {hasGsc ? data.now.page_one : "—"}
-                </div>
-                <div className="text-xs font-semibold" style={{ color: p1Delta.color }}>
-                  {p1Delta.text}
-                </div>
-                <div className="text-xs text-[#7a838c]">Ranking in positions 1–10 on Google</div>
-              </div>
+            <WatchSuggestions
+              client={client}
+              hasData={hasGsc || data.sources.has_bing}
+              onChanged={() => router.refresh()}
+            />
 
-              <div className="flex flex-col gap-2 rounded-xl border border-[#ececec] bg-white px-[18px] py-4">
-                <div className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#7a838c]">Average position</div>
-                <div className="font-[var(--font-heading)] text-[30px] font-bold leading-none text-[#0a0c0f] tabular-nums">
-                  {hasGsc && data.now.position != null ? `#${data.now.position.toFixed(1)}` : "—"}
-                </div>
-                <div className="text-xs font-semibold" style={{ color: posDelta.color }}>
-                  {posDelta.text}
-                </div>
-                <div className="text-xs text-[#7a838c]">Impression-weighted across showing terms</div>
-              </div>
-
-              <div className="flex flex-col gap-2 rounded-xl border border-[#ececec] bg-white px-[18px] py-4">
-                <div className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#7a838c]">Clicks</div>
-                <div className="font-[var(--font-heading)] text-[30px] font-bold leading-none text-[#0a0c0f] tabular-nums">
-                  {hasGsc || data.sources.has_bing ? combinedClicksNow.toLocaleString("en-US") : "—"}
-                </div>
-                <div className="text-xs font-semibold" style={{ color: clicksDelta.color }}>
-                  {clicksDelta.text}
-                </div>
-                <div className="text-xs text-[#7a838c]">
-                  {bingIsSiteWide ? "Google (watchlist) + Bing (site-wide)" : "Google and Bing combined"}
-                </div>
-              </div>
-            </div>
-
-            {/* 2. Chart + Where the terms rank */}
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.7fr_1fr]">
-              <WeeklyOverviewChart
-                weeks={data.weeks}
-                gSeries={data.series}
-                gSiteSeries={data.google_site_series}
-                bSeries={data.bing_series}
-                bSiteSeries={data.bing_site_series}
-                bingSeriesScope={data.bing_series_scope}
-                updates={data.updates}
-                annotations={data.annotations}
-                metric={metric}
-                hasGsc={hasGsc}
-                onMetricChange={setMetric}
-              />
-
-              <div className="flex flex-col gap-3 rounded-xl border border-[#ececec] bg-white p-4">
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-end justify-between gap-3">
                 <div>
-                  <div className="font-[var(--font-heading)] text-base font-bold text-[#0a0c0f]">
-                    Where the terms rank
-                  </div>
-                  <div className="text-xs text-[#7a838c]">Google position · this period vs. before</div>
+                  <h2 className="font-[var(--font-heading)] text-lg font-bold text-[#0a0c0f]">Watchlist</h2>
+                  <p className="text-[13px] text-[#4a5560]">
+                    Where your {overviewTerms.length} watched term{overviewTerms.length === 1 ? "" : "s"}
+                    {topicFilter ? ` in ${activeTopicName}` : ""} rank, and what moved since the period before.
+                  </p>
                 </div>
-                <div className="space-y-3">
-                  {distRows.map((d) => (
-                    <div key={d.key} className="grid grid-cols-[84px_minmax(0,1fr)_56px] items-center gap-2.5 text-[13px]">
-                      <span className="text-[#171a22]">{d.label}</span>
-                      <div className="flex flex-col gap-1">
-                        <span className="block h-2 overflow-hidden rounded bg-[#eef0f1]">
-                          <span className="block h-full" style={{ width: d.w, background: d.color }} />
-                        </span>
-                        <span className="block h-[3px] overflow-hidden rounded bg-[#f4f5f5]">
-                          <span className="block h-full bg-[#c5cdd2]" style={{ width: d.pw }} />
-                        </span>
-                      </div>
-                      <span className="text-right text-[#4a5560] tabular-nums">
-                        <strong className="text-[#0a0c0f]">{hasGsc ? d.n : "—"}</strong> / {hasGsc ? d.p : "—"}
-                      </span>
-                    </div>
+                <select
+                  aria-label="Filter by topic"
+                  value={topicFilter}
+                  onChange={(e) => setTopicFilter(e.target.value)}
+                  className="rounded-full border border-[#e3e6e8] bg-white px-3 py-1 text-xs font-semibold text-[#223540]"
+                >
+                  <option value="">All topics</option>
+                  {data.buckets.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
                   ))}
-                </div>
+                </select>
               </div>
-            </div>
 
-            {/* 3. Performance by engine */}
-            <div className="overflow-x-auto rounded-xl border border-[#ececec] bg-white p-4">
-              <div className="mb-2 font-[var(--font-heading)] text-base font-bold text-[#0a0c0f]">
-                Performance by engine
-              </div>
-              <div className="min-w-[680px]">
-                <div className="grid grid-cols-[minmax(0,1.2fr)_repeat(4,minmax(0,1fr))_minmax(0,1.6fr)] gap-3 border-b border-[#eef0f1] py-1.5 text-[10px] font-bold uppercase tracking-[0.1em] text-[#909a9f]">
-                  <span>Engine</span>
-                  <span>Terms showing</span>
-                  <span>Page one</span>
-                  <span>Avg position</span>
-                  <span>Clicks</span>
-                  <span>Data</span>
-                </div>
-
+              <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-[#ececec] bg-[#ececec] lg:grid-cols-5">
                 {[
                   {
-                    name: "Google",
-                    dot: "#00a99d",
-                    show: hasGsc ? String(data.now.showing) : "—",
-                    showDelta: showingDelta,
-                    p1: hasGsc ? String(data.now.page_one) : "—",
-                    p1Delta,
-                    avg: hasGsc && data.now.position != null ? `#${data.now.position.toFixed(1)}` : "—",
-                    avgDelta: posDelta,
-                    clk: hasGsc ? data.now.clicks.toLocaleString("en-US") : "—",
-                    clkDelta: hasGsc ? deltaDisplay(data.now.clicks, data.before.clicks) : { text: "—", color: "#7a838c" },
-                    note: hasGsc ? `Search Console · daily · through ${shortDate(data.sources.google_through)}` : "Search Console not connected",
+                    label: "Showing in Google",
+                    value: hasGsc ? `${wShowing} of ${overviewTerms.length}` : "—",
+                    delta: showingDelta,
+                  },
+                  { label: "On page one", value: hasGsc ? String(wP1) : "—", delta: p1Delta },
+                  { label: "Average position", value: hasGsc && wAvg != null ? `#${wAvg.toFixed(1)}` : "—", delta: posDelta },
+                  {
+                    label: "Clicks",
+                    value: hasGsc || data.sources.has_bing ? (wClicksGoogle + wClicksBing).toLocaleString("en-US") : "—",
+                    delta: {
+                      text: `${wClicksGoogle.toLocaleString("en-US")} Google · ${wClicksBing.toLocaleString("en-US")} Bing`,
+                      color: "#7a838c",
+                    },
                   },
                   {
-                    name: "Bing",
-                    dot: "#223540",
-                    show: data.sources.has_bing ? String(bingTotalsNow.showing) : "—",
-                    showDelta: deltaDisplay(bingTotalsNow.showing, bingTotalsBefore.showing),
-                    p1: data.sources.has_bing ? String(bingTotalsNow.page_one) : "—",
-                    p1Delta: deltaDisplay(bingTotalsNow.page_one, bingTotalsBefore.page_one),
-                    avg: data.sources.has_bing && bingTotalsNow.position != null ? `#${bingTotalsNow.position.toFixed(1)}` : "—",
-                    avgDelta: deltaDisplay(bingTotalsNow.position, bingTotalsBefore.position, { lowerIsBetter: true }),
-                    clk: data.sources.has_bing ? bingTotalsNow.clicks.toLocaleString("en-US") : "—",
-                    clkDelta: deltaDisplay(bingTotalsNow.clicks, bingTotalsBefore.clicks),
-                    note: !data.sources.has_bing
-                      ? "No Bing data in range"
-                      : bingIsSiteWide
-                        ? `Bing Webmaster · weekly · site-wide · through ${shortDate(data.sources.bing_through)}`
-                        : `Bing Webmaster · weekly · through ${shortDate(data.sources.bing_through)}`,
+                    label: "SE Ranking",
+                    value: data.sources.ser_to ? `${serShowing} ranking` : "—",
+                    delta: {
+                      text: data.sources.ser_to ? `${serP1} on page one · checked ${shortDate(data.sources.ser_to)}` : "not tracked",
+                      color: "#7a838c",
+                    },
                   },
-                  {
-                    name: "SE Ranking",
-                    dot: "#7a838c",
-                    show: data.sources.ser_to ? String(serShowing) : "—",
-                    showDelta: { text: `${data.sources.ser_tracked} tracked`, color: "#7a838c" },
-                    p1: data.sources.ser_to ? String(serP1) : "—",
-                    p1Delta: { text: "—", color: "#7a838c" },
-                    avg: serAvg != null ? `#${serAvg}` : "—",
-                    avgDelta: { text: "—", color: "#7a838c" },
-                    clk: "—",
-                    clkDelta: { text: "rank only", color: "#7a838c" },
-                    note: data.sources.ser_to ? `SE Ranking · daily check · ${shortDate(data.sources.ser_to)}` : "No SE Ranking checks",
-                  },
-                ].map((e) => (
-                  <div
-                    key={e.name}
-                    className="grid grid-cols-[minmax(0,1.2fr)_repeat(4,minmax(0,1fr))_minmax(0,1.6fr)] items-baseline gap-3 border-b border-[#f1f2f3] py-2.5 text-[13px] last:border-b-0"
-                  >
-                    <span className="flex items-center gap-2 font-semibold text-[#0a0c0f]">
-                      <span className="h-2 w-2 rounded-full" style={{ background: e.dot }} />
-                      {e.name}
-                    </span>
-                    <span className="tabular-nums">
-                      <strong className="text-[#0a0c0f]">{e.show}</strong>{" "}
-                      <span className="text-xs" style={{ color: e.showDelta.color }}>
-                        {e.showDelta.text}
-                      </span>
-                    </span>
-                    <span className="tabular-nums">
-                      <strong className="text-[#0a0c0f]">{e.p1}</strong>{" "}
-                      <span className="text-xs" style={{ color: e.p1Delta.color }}>
-                        {e.p1Delta.text}
-                      </span>
-                    </span>
-                    <span className="tabular-nums">
-                      <strong className="text-[#0a0c0f]">{e.avg}</strong>{" "}
-                      <span className="text-xs" style={{ color: e.avgDelta.color }}>
-                        {e.avgDelta.text}
-                      </span>
-                    </span>
-                    <span className="tabular-nums">
-                      <strong className="text-[#0a0c0f]">{e.clk}</strong>{" "}
-                      <span className="text-xs" style={{ color: e.clkDelta.color }}>
-                        {e.clkDelta.text}
-                      </span>
-                    </span>
-                    <span className="text-xs text-[#7a838c]">{e.note}</span>
+                ].map((c) => (
+                  <div key={c.label} className="flex flex-col gap-1 bg-white px-4 py-3">
+                    <div className="text-[10px] font-bold uppercase tracking-[0.1em] text-[#7a838c]">{c.label}</div>
+                    <div className="font-[var(--font-heading)] text-[20px] font-bold leading-none text-[#0a0c0f] tabular-nums">{c.value}</div>
+                    <div className="min-h-[16px] text-xs font-semibold" style={{ color: c.delta.color }}>
+                      {c.delta.text}
+                    </div>
                   </div>
                 ))}
               </div>
-            </div>
 
-            {/* 4. Rank matrix + By topic */}
-            <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[1.5fr_1fr]">
-              <div className="flex flex-col gap-2.5 rounded-xl border border-[#ececec] bg-white p-4">
-                <div className="flex items-baseline justify-between gap-3">
-                  <div>
-                    <div className="font-[var(--font-heading)] text-base font-bold text-[#0a0c0f]">
-                      Rank check, term by engine
-                    </div>
-                    <div className="text-xs text-[#7a838c]">Darker means a better position. Click a term to open it.</div>
-                  </div>
-                  {matrixTerms.length > 8 ? (
-                    <button
-                      type="button"
-                      onClick={() => setMatrixShowAll((v) => !v)}
-                      className="flex-none cursor-pointer text-xs font-semibold text-[#00857b] hover:underline"
-                    >
-                      {matrixShowAll ? "Show top 8" : `Show all ${matrixTerms.length}`}
-                    </button>
-                  ) : null}
-                </div>
-
-                <div className="flex flex-wrap gap-3 text-[11px] text-[#4a5560]">
-                  {[
-                    { t: "Top 3", bg: "#223540", border: "#223540" },
-                    { t: "4–10", bg: "#c6f2ed", border: "#c6f2ed" },
-                    { t: "11–20", bg: "#eef0f1", border: "#eef0f1" },
-                    { t: "21+", bg: "#f8f8f8", border: "#e3e6e8" },
-                  ].map((l) => (
-                    <span key={l.t} className="inline-flex items-center gap-1.5">
-                      <span className="h-2.5 w-2.5 rounded-[2px] border" style={{ background: l.bg, borderColor: l.border }} />
-                      {l.t}
-                    </span>
-                  ))}
-                </div>
-
-                <div className="overflow-hidden rounded-[10px] border border-[#ececec]">
-                  <div className="grid grid-cols-[minmax(0,1fr)_84px_84px_84px] border-b border-[#ececec] bg-[#fbfbfb] text-[11px] font-semibold text-[#4a5560]">
-                    <span className="px-3 py-2">Term</span>
-                    <span className="py-2 text-center">Google</span>
-                    <span className="py-2 text-center">Bing</span>
-                    <span className="py-2 text-center">SE Ranking</span>
-                  </div>
-                  {shownMatrix.map((m) => {
-                    const cells = [
-                      matrixCellStyle(hasGsc ? m.google.position : null),
-                      matrixCellStyle(m.bing.position),
-                      matrixCellStyle(m.ser.position),
-                    ];
-                    return (
-                      <button
-                        key={m.key}
-                        type="button"
-                        onClick={() => openTerm(m.key)}
-                        className="grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_84px_84px_84px] border-b border-[#f1f2f3] bg-white text-left text-[13px] last:border-b-0 hover:bg-[#f8f8f8]"
-                      >
-                        <span className="truncate px-3 py-2 text-[#171a22]">{m.term}</span>
-                        {cells.map((c, idx) => (
-                          <span
-                            key={idx}
-                            className="py-2 text-center text-xs font-semibold tabular-nums"
-                            style={{ background: c.bg, color: c.fg }}
-                          >
-                            {c.text}
-                          </span>
-                        ))}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="flex flex-col gap-3 rounded-xl border border-[#ececec] bg-white p-4">
-                <div>
-                  <div className="font-[var(--font-heading)] text-base font-bold text-[#0a0c0f]">By topic</div>
-                  <div className="text-xs text-[#7a838c]">Share of each topic&apos;s terms on Google page one</div>
-                </div>
-                <div className="space-y-1">
-                  {topicStats.map((t) => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => {
-                        setTopicFilter(t.id);
-                        setView("terms");
-                      }}
-                      className="-mx-1.5 flex w-[calc(100%+12px)] cursor-pointer flex-col gap-1.5 rounded-lg p-1.5 text-left text-[13px] hover:bg-[#f8f8f8]"
-                    >
-                      <div className="flex w-full items-baseline justify-between gap-2.5">
-                        <span className="truncate font-semibold text-[#0a0c0f]">{t.name}</span>
-                        <span className="flex-none whitespace-nowrap text-[#4a5560] tabular-nums">
-                          <strong className="text-[#0a0c0f]">{hasGsc ? t.p1 : "—"}</strong> of {t.n} · avg {hasGsc ? t.avg : "—"}
-                        </span>
+              <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[1.5fr_1fr]">
+                <div className="flex flex-col gap-2.5 rounded-xl border border-[#ececec] bg-white p-4">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <div>
+                      <div className="font-[var(--font-heading)] text-base font-bold text-[#0a0c0f]">
+                        Rank check, term by engine
                       </div>
-                      <span className="block h-1.5 w-full overflow-hidden rounded bg-[#eef0f1]">
-                        <span className="block h-full bg-[#00a99d]" style={{ width: `${hasGsc ? t.share : 0}%` }} />
+                      <div className="text-xs text-[#7a838c]">Darker means a better position. Click a term to open it.</div>
+                    </div>
+                    {matrixTerms.length > 8 ? (
+                      <button
+                        type="button"
+                        onClick={() => setMatrixShowAll((v) => !v)}
+                        className="flex-none cursor-pointer text-xs font-semibold text-[#00857b] hover:underline"
+                      >
+                        {matrixShowAll ? "Show top 8" : `Show all ${matrixTerms.length}`}
+                      </button>
+                    ) : null}
+                  </div>
+
+                  <div className="flex flex-wrap gap-3 text-[11px] text-[#4a5560]">
+                    {[
+                      { t: "Top 3", bg: "#223540", border: "#223540" },
+                      { t: "4–10", bg: "#c6f2ed", border: "#c6f2ed" },
+                      { t: "11–20", bg: "#eef0f1", border: "#eef0f1" },
+                      { t: "21+", bg: "#f8f8f8", border: "#e3e6e8" },
+                    ].map((l) => (
+                      <span key={l.t} className="inline-flex items-center gap-1.5">
+                        <span className="h-2.5 w-2.5 rounded-[2px] border" style={{ background: l.bg, borderColor: l.border }} />
+                        {l.t}
                       </span>
-                    </button>
-                  ))}
+                    ))}
+                  </div>
+
+                  <div className="overflow-hidden rounded-[10px] border border-[#ececec]">
+                    <div className="grid grid-cols-[minmax(0,1fr)_84px_84px_84px] border-b border-[#ececec] bg-[#fbfbfb] text-[11px] font-semibold text-[#4a5560]">
+                      <span className="px-3 py-2">Term</span>
+                      <span className="py-2 text-center">Google</span>
+                      <span className="py-2 text-center">Bing</span>
+                      <span className="py-2 text-center">SE Ranking</span>
+                    </div>
+                    {shownMatrix.map((m) => {
+                      const cells = [
+                        matrixCellStyle(hasGsc ? m.google.position : null),
+                        matrixCellStyle(m.bing.position),
+                        matrixCellStyle(m.ser.position),
+                      ];
+                      return (
+                        <button
+                          key={m.key}
+                          type="button"
+                          onClick={() => openTerm(m.key)}
+                          className="grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_84px_84px_84px] border-b border-[#f1f2f3] bg-white text-left text-[13px] last:border-b-0 hover:bg-[#f8f8f8]"
+                        >
+                          <span className="truncate px-3 py-2 text-[#171a22]">{m.term}</span>
+                          {cells.map((c, idx) => (
+                            <span
+                              key={idx}
+                              className="py-2 text-center text-xs font-semibold tabular-nums"
+                              style={{ background: c.bg, color: c.fg }}
+                            >
+                              {c.text}
+                            </span>
+                          ))}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-4">
+                  <div className="flex flex-col gap-3 rounded-xl border border-[#ececec] bg-white p-4">
+                    <div>
+                      <div className="font-[var(--font-heading)] text-base font-bold text-[#0a0c0f]">
+                        Where the terms rank
+                      </div>
+                      <div className="text-xs text-[#7a838c]">Google position · this period vs. before</div>
+                    </div>
+                    <div className="space-y-3">
+                      {distRows.map((d) => (
+                        <div key={d.key} className="grid grid-cols-[84px_minmax(0,1fr)_56px] items-center gap-2.5 text-[13px]">
+                          <span className="text-[#171a22]">{d.label}</span>
+                          <div className="flex flex-col gap-1">
+                            <span className="block h-2 overflow-hidden rounded bg-[#eef0f1]">
+                              <span className="block h-full" style={{ width: d.w, background: d.color }} />
+                            </span>
+                            <span className="block h-[3px] overflow-hidden rounded bg-[#f4f5f5]">
+                              <span className="block h-full bg-[#c5cdd2]" style={{ width: d.pw }} />
+                            </span>
+                          </div>
+                          <span className="text-right text-[#4a5560] tabular-nums">
+                            <strong className="text-[#0a0c0f]">{hasGsc ? d.n : "—"}</strong> / {hasGsc ? d.p : "—"}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-3 rounded-xl border border-[#ececec] bg-white p-4">
+                    <div>
+                      <div className="font-[var(--font-heading)] text-base font-bold text-[#0a0c0f]">By topic</div>
+                      <div className="text-xs text-[#7a838c]">Share of each topic&apos;s terms on Google page one</div>
+                    </div>
+                    <div className="space-y-1">
+                      {topicStats.map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => {
+                            setTopicFilter(t.id);
+                            setView("terms");
+                          }}
+                          className="-mx-1.5 flex w-[calc(100%+12px)] cursor-pointer flex-col gap-1.5 rounded-lg p-1.5 text-left text-[13px] hover:bg-[#f8f8f8]"
+                        >
+                          <div className="flex w-full items-baseline justify-between gap-2.5">
+                            <span className="truncate font-semibold text-[#0a0c0f]">{t.name}</span>
+                            <span className="flex-none whitespace-nowrap text-[#4a5560] tabular-nums">
+                              <strong className="text-[#0a0c0f]">{hasGsc ? t.p1 : "—"}</strong> of {t.n} · avg {hasGsc ? t.avg : "—"}
+                            </span>
+                          </div>
+                          <span className="block h-1.5 w-full overflow-hidden rounded bg-[#eef0f1]">
+                            <span className="block h-full bg-[#00a99d]" style={{ width: `${hasGsc ? t.share : 0}%` }} />
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 </div>
               </div>
-            </div>
 
-            {/* 5. Biggest moves + Worth adding to the watchlist */}
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               <div className="flex flex-col gap-1.5 rounded-xl border border-[#ececec] bg-white p-4">
                 <div className="flex items-baseline justify-between gap-2">
                   <div className="font-[var(--font-heading)] text-base font-bold text-[#0a0c0f]">Biggest moves</div>
@@ -1359,53 +1284,6 @@ export function SearchVisibility({
                           {up ? "▲" : "▼"} {Math.abs(m.delta)}
                         </span>
                       </button>
-                    );
-                  })
-                )}
-              </div>
-
-              <div className="flex flex-col gap-1.5 rounded-xl border border-[#ececec] bg-white p-4">
-                <div className="flex items-baseline justify-between gap-2">
-                  <div className="font-[var(--font-heading)] text-base font-bold text-[#0a0c0f]">
-                    Worth adding to the watchlist
-                  </div>
-                  <span className="text-xs text-[#7a838c]">Search Console terms you don&apos;t track</span>
-                </div>
-                {!hasGsc ? (
-                  <div className="py-2.5 text-[13px] text-[#7a838c]">
-                    Needs Search Console. Suggestions appear once it&apos;s connected.
-                  </div>
-                ) : data.unsung_heroes.length === 0 ? (
-                  <div className="py-2.5 text-[13px] text-[#7a838c]">No untracked high-impression queries found in this range.</div>
-                ) : (
-                  data.unsung_heroes.slice(0, 6).map((h) => {
-                    const added = Boolean(addedHeroes[h.key]);
-                    const busy = addingHeroKey === h.key;
-                    return (
-                      <div
-                        key={h.key}
-                        className="grid grid-cols-[minmax(0,1fr)_88px_60px_72px] items-center gap-2 border-b border-[#f1f2f3] px-0.5 py-2 text-[13px] last:border-b-0"
-                      >
-                        <span className="truncate font-semibold text-[#0a0c0f]">{h.query}</span>
-                        <span className="text-right text-[#7a838c] tabular-nums">
-                          {h.impressions.toLocaleString("en-US")} impr.
-                        </span>
-                        <span className="text-right text-[#7a838c] tabular-nums">
-                          {h.position != null ? `#${h.position.toFixed(1)}` : "—"}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={added || busy}
-                          onClick={() => handleAddHero(h.query, h.key)}
-                          className={`cursor-pointer justify-self-end rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                            added
-                              ? "bg-[#e6f7f5] text-[#00665f]"
-                              : "bg-[#223540] text-white hover:opacity-90"
-                          }`}
-                        >
-                          {added ? "Added ✓" : busy ? "…" : "Add"}
-                        </button>
-                      </div>
                     );
                   })
                 )}
