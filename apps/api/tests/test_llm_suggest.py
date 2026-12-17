@@ -18,7 +18,7 @@ def fake_model(monkeypatch, payload, key="anthropic"):
     monkeypatch.setattr(platforms, "api_key", lambda p: "k" if p == key else "")
     seen = {}
 
-    def ask(platform, prompt):
+    def ask(platform, prompt, reading=None):
         seen["platform"], seen["prompt"] = platform, prompt
         return platforms.PlatformAnswer(text=payload if isinstance(payload, str) else json.dumps(payload))
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
+from datetime import date as Day
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -101,6 +102,8 @@ def add_note(
 
 
 class Edit(BaseModel):
+    date: Day | None = None
+    description: str | None = Field(default=None, min_length=3, max_length=2000)
     notes: str | None = Field(default=None, max_length=4000)
     result: Literal["improved", "no_meaningful_change", "declined", "not_enough_data", "not_yet_measured"] | None = None
 
@@ -113,10 +116,17 @@ def edit(
     _: Annotated[AuthUser, Depends(require_sma_staff)],
     db: Annotated[Session, Depends(get_db)],
 ) -> dict:
-    """Add a note, or say what the result was when the measured one does not tell the story."""
+    """Add a note, or say what the result was when the measured one does not tell the story. A plain note or a visibility check can also have its date and headline changed: nothing is measured from them, so no window moves."""
     row = annotation_service.get_annotation(db, client.id, annotation_id)
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="That entry is not on this client.")
+    if payload.date is not None or payload.description is not None:
+        if row.engine_uid is not None or row.annotation_type.value not in ("manual_note", "visibility_check"):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only a note or a visibility check can have its date or headline changed.")
+        if payload.date is not None:
+            row.date = payload.date
+        if payload.description is not None:
+            row.description = payload.description.strip()
     if payload.notes is not None:
         row.notes = payload.notes.strip() or None
     if payload.result is not None:

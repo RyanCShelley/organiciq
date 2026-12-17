@@ -21,7 +21,7 @@ from app.models.annotation import Annotation
 from app.models.bing_stats import FactBingQueryStat
 from app.models.client import Client
 from app.models.crawl import CRAWL_SOURCE_FIRST_PARTY, FactCrawlPageSnapshot
-from app.models.gsc import FactGscQueryPage
+from app.models.gsc import FactGscDaily, FactGscQueryPage
 from app.models.seranking import FactSerCompetitorKeyword, FactSerRanking, FactSerpFeature
 from app.models.watchlist import WatchlistBucket, WatchlistKeyword
 from app.services import google_updates
@@ -252,7 +252,32 @@ def _weekly(
 def _gsc_site_weekly(
     db: Session, client: Client, start: date, end: date
 ) -> dict[str, dict[str, Any]]:
-    """Site-wide weekly Google Search Console totals truncated to Monday."""
+    """Site-wide weekly Google Search Console totals truncated to Monday.
+
+    From the property's own daily figures when they are there, since those include the searches Google does not
+    list; otherwise summed from the listed searches.
+    """
+    day_week = func.date_trunc("week", FactGscDaily.date)
+    daily = (
+        db.query(
+            day_week,
+            func.sum(FactGscDaily.impressions),
+            func.sum(FactGscDaily.clicks),
+            func.sum(FactGscDaily.average_position * FactGscDaily.impressions),
+        )
+        .filter(FactGscDaily.client_id == client.id, FactGscDaily.date >= start, FactGscDaily.date <= end)
+        .group_by(day_week)
+        .all()
+    )
+    if daily:
+        return {
+            w.date().isoformat(): {
+                "impressions": round(float(imp or 0)),
+                "clicks": round(float(clk or 0)),
+                "position": round(float(weighted or 0) / float(imp), 1) if imp else None,
+            }
+            for w, imp, clk, weighted in daily
+        }
     week = func.date_trunc("week", FactGscQueryPage.date)
     rows = (
         db.query(

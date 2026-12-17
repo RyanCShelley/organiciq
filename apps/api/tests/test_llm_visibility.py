@@ -142,16 +142,19 @@ def test_a_run_asks_each_prompt_on_each_keyed_platform_and_keeps_every_answer(db
     db.commit()
     _watch(db, client_a, [("a", "p1"), ("b", "p2")])
 
-    def fake(platform, prompt):
+    def fake(platform, prompt, reading=None):
         if platform == "perplexity" and prompt == "p2":
             raise platforms.PlatformError("boom")
-        return platforms.PlatformAnswer(text="Absolutely Natural is good.", input_tokens=100, output_tokens=50)
+        return platforms.PlatformAnswer(text="Absolutely Natural is good.", input_tokens=100_000, output_tokens=50_000, searches=1 if reading == "search" else 0)
 
     monkeypatch.setattr(platforms, "ask", fake)
     run = runner.run_for_client(db, client_a, triggered_by="test")
-    assert run.status == "completed" and run.total_calls == 4 and run.total_errors == 1
+    # ChatGPT is asked twice a prompt (from memory, and with web search on); Perplexity always searches, so once.
+    assert run.status == "completed" and run.total_calls == 6 and run.total_errors == 1
     rows = db.query(LlmResponse).filter(LlmResponse.run_id == run.id).all()
-    assert len(rows) == 4
+    assert len(rows) == 6
+    assert sorted((r.platform, r.reading) for r in rows if r.query_text == "p1") == [("ChatGPT", "memory"), ("ChatGPT", "search"), ("Perplexity", "search")]
+    assert {r.model for r in rows} == {"gpt-6-luna", "perplexity/sonar"}
     assert {r.platform for r in rows} == {"ChatGPT", "Perplexity"}
     bad = next(r for r in rows if r.visibility_type == "Error")
     assert bad.platform == "Perplexity" and "boom" in bad.error
@@ -183,7 +186,7 @@ def test_settings_show_what_a_run_will_use_and_can_be_saved(client, db, client_a
     _watch(db, client_a, [("a", "p1")])
     h = client_header(client_a.id, admin_user.email)
     got = client.get("/v2/llm/settings", headers=h).json()
-    assert got["prompts"] == 1 and got["clusters"] == ["Sunscreen"] and got["calls_per_run"] == 2
+    assert got["prompts"] == 1 and got["clusters"] == ["Sunscreen"] and got["calls_per_run"] == 3
     assert [p["name"] for p in got["platforms"] if p["enabled"]] == ["ChatGPT", "Perplexity"]
 
     saved = client.put(
@@ -215,11 +218,15 @@ def test_the_overview_is_empty_before_a_run_and_a_run_is_not_readable_from_anoth
     h = client_header(client_a.id, admin_user.email)
     assert client.get("/v2/llm/overview", headers=h).json()["run"] is None
     _watch(db, client_a, [("a", "p1")])
-    monkeypatch.setattr(platforms, "ask", lambda platform, prompt: platforms.PlatformAnswer(text="nothing", input_tokens=1, output_tokens=1))
+    monkeypatch.setattr(platforms, "ask", lambda platform, prompt, reading=None: platforms.PlatformAnswer(text="nothing", input_tokens=1, output_tokens=1))
     run = runner.run_for_client(db, client_a)
     out = client.get("/v2/llm/overview", headers=h).json()
     assert out["run"]["id"] == str(run.id) and out["summary"]["responses"] == 2 and out["previous_run"] is None
-    assert len(client.get(f"/v2/llm/runs/{run.id}/responses", headers=h).json()) == 2
+    # The figures and the list of answers count one reading per platform; asking for all shows both, each marked.
+    assert [(a["platform"], a["reading"]) for a in client.get(f"/v2/llm/runs/{run.id}/responses", headers=h).json()] == [("ChatGPT", "search"), ("Perplexity", "search")]
+    answers = client.get(f"/v2/llm/runs/{run.id}/responses?readings=all", headers=h).json()
+    assert sorted((a["platform"], a["reading"]) for a in answers) == [("ChatGPT", "memory"), ("ChatGPT", "search"), ("Perplexity", "search")]
+    assert out["readings"][0] == {"platform": "ChatGPT", "memory": {"answers": 1, "mentioned": 0, "cited": 0}, "search": {"answers": 1, "mentioned": 0, "cited": 0}}
     other = client_header(client_b.id, admin_user.email)
     assert client.get(f"/v2/llm/runs/{run.id}/responses", headers=other).status_code == 404
 
@@ -236,16 +243,103 @@ def test_the_schedule_queues_clients_with_prompts_and_not_twice(db, client_a, ke
     assert daily_sync.enqueue_due_llm_runs(db)["due"] == 0
 
 
-def test_gemini_is_asked_without_thinking_so_the_answer_is_not_cut_off(monkeypatch):
+def test_gemini_is_asked_with_little_thinking_so_the_answer_is_not_cut_off(monkeypatch):
     sent = {}
 
     def fake_post(url, *, headers, body, label):
-        sent.update(body)
-        return {"candidates": [{"content": {"parts": [{"text": "ok"}]}}], "usageMetadata": {}}
+        sent.update(body, url=url)
+        return {"candidates": [{"content": {"parts": [{"text": "hidden", "thought": True}, {"text": "ok"}]}}], "usageMetadata": {"candidatesTokenCount": 5, "thoughtsTokenCount": 7}}
 
     monkeypatch.setattr(platforms, "_post", fake_post)
-    assert platforms._gemini("hi", "k").text == "ok"
-    assert sent["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+    answer = platforms._gemini("hi", "k", "memory")
+    assert answer.text == "ok" and answer.output_tokens == 12 and answer.citations == []
+    assert sent["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert "tools" not in sent and "gemini-4-hydrogen" in sent["url"]
+
+
+def test_gemini_search_answers_carry_the_real_source_addresses(monkeypatch):
+    redirect = "https://vertexaisearch.cloud.google.com/grounding-api-redirect/"
+
+    def fake_post(url, *, headers, body, label):
+        assert body["tools"] == [{"google_search": {}}]
+        chunks = [{"web": {"uri": redirect + "a", "title": "acme.com"}}, {"web": {"uri": redirect + "down", "title": "rival.com"}}, {"web": {"uri": redirect + "a", "title": "acme.com"}}]
+        return {"candidates": [{"content": {"parts": [{"text": "ok"}]}, "groundingMetadata": {"groundingChunks": chunks, "webSearchQueries": ["q1", "q2"]}}]}
+
+    class Head:
+        def __init__(self, location):
+            self.headers = {"location": location} if location else {}
+
+    monkeypatch.setattr(platforms, "_post", fake_post)
+    monkeypatch.setattr(platforms.httpx, "head", lambda url, **kw: Head(None if url.endswith("down") else "https://acme.com/soap"))
+    answer = platforms._gemini("hi", "k", "search")
+    # A redirect that will not answer falls back to the domain in its title; a repeat is kept once.
+    assert answer.citations == ["https://acme.com/soap", "https://rival.com"] and answer.searches == 2
+
+
+def test_chatgpt_search_sources_leave_out_map_links_and_the_tracking_tag(monkeypatch):
+    def fake_post(url, *, headers, body, label):
+        assert url.endswith("/v1/responses") and body["tools"] == [{"type": "web_search"}] and body["model"] == "gpt-6-luna"
+        notes = [{"type": "url_citation", "url": u} for u in ("https://www.google.com/maps/search/Acme?utm_source=openai", "https://acme.com/soap?utm_source=openai&ref=1", "https://acme.com/soap?ref=1")]
+        return {"output": [{"type": "reasoning"}, {"type": "web_search_call"}, {"type": "message", "content": [{"type": "output_text", "text": "ok", "annotations": notes}]}], "usage": {"input_tokens": 9, "output_tokens": 3}}
+
+    monkeypatch.setattr(platforms, "_post", fake_post)
+    answer = platforms._openai("hi", "k", "search")
+    assert answer.text == "ok" and answer.citations == ["https://acme.com/soap?ref=1"] and answer.searches == 1
+
+
+def test_claude_and_perplexity_search_answers_are_read(monkeypatch):
+    def claude(url, *, headers, body, label):
+        assert body["tools"][0]["type"] == "web_search_20250305" and body["model"] == "claude-sonnet-5-5"
+        return {
+            "content": [{"type": "server_tool_use"}, {"type": "web_search_tool_result", "content": []}, {"type": "text", "text": "Acme "}, {"type": "text", "text": "wins.", "citations": [{"url": "https://acme.com/a"}]}],
+            "usage": {"input_tokens": 10, "output_tokens": 4, "server_tool_use": {"web_search_requests": 2}},
+        }
+
+    monkeypatch.setattr(platforms, "_post", claude)
+    answer = platforms._anthropic("hi", "k", "search")
+    assert (answer.text, answer.citations, answer.searches) == ("Acme wins.", ["https://acme.com/a"], 2)
+
+    def perplexity(url, *, headers, body, label):
+        assert url.endswith("/v1/agent") and body["model"] == "perplexity/sonar"
+        return {
+            "output": [{"type": "search_results", "results": [{"url": "https://acme.com/a"}, {"url": "https://rival.com/b"}]}, {"type": "message", "content": [{"type": "output_text", "text": "ok"}]}],
+            "usage": {"input_tokens": 10, "output_tokens": 4, "cost": {"total_cost": 0.0049}, "tool_calls_details": {"search_web": {"invocation": 1}}},
+        }
+
+    monkeypatch.setattr(platforms, "_post", perplexity)
+    answer = platforms._perplexity("hi", "k", "search")
+    assert (answer.text, answer.citations, answer.searches, answer.cost_usd) == ("ok", ["https://acme.com/a", "https://rival.com/b"], 1, 0.0049)
+
+
+def test_a_model_named_in_settings_is_the_one_asked_and_the_cost_counts_searches(monkeypatch):
+    assert platforms.model("openai") == "gpt-6-luna"
+    monkeypatch.setattr(get_settings(), "llm_model_openai", "gpt-7-luna")
+    assert platforms.model("openai") == "gpt-7-luna"
+    assert platforms.readings_for("perplexity") == ("search",) and platforms.readings_for("gemini") == ("memory", "search")
+    assert platforms.cost_usd("anthropic", 1_000_000, 100_000, searches=2) == 2.0 + 1.0 + 0.02
+
+
+def test_figures_count_the_search_reading_and_fall_back_to_memory_for_older_runs():
+    def answer(run, platform, reading):
+        return SimpleNamespace(run_id=run, platform=platform, reading=reading)
+
+    old = [answer(1, "ChatGPT", "memory"), answer(1, "Perplexity", "search")]
+    new = [answer(2, "ChatGPT", "memory"), answer(2, "ChatGPT", "search"), answer(2, "Perplexity", "search")]
+    assert report.headline(old) == old
+    assert [(r.platform, r.reading) for r in report.headline(old + new) if r.run_id == 2] == [("ChatGPT", "search"), ("Perplexity", "search")]
+
+
+def test_the_model_check_says_when_a_model_is_gone_or_a_newer_one_is_out():
+    from app.llm_visibility import model_check
+
+    names = ["gpt-6-luna", "gpt-6-luna-healthcare", "gpt-6.3-astra"]
+    assert model_check.compare("openai", "gpt-6-luna", names) is None
+    newer = model_check.compare("openai", "gpt-6-luna", [*names, "gpt-6.1-luna", "gpt-6.2-luna"])
+    assert (newer.kind, newer.newer) == ("newer", "gpt-6.2-luna") and "LLM_MODEL_OPENAI=gpt-6.2-luna" in newer.fix
+    assert model_check.compare("anthropic", "claude-sonnet-5-5", ["claude-sonnet-5-5", "claude-sonnet-5", "claude-opus-6"]) is None
+    assert model_check.compare("anthropic", "claude-sonnet-5-5", ["claude-sonnet-5-5", "claude-sonnet-6"]).newer == "claude-sonnet-6"
+    gone = model_check.compare("gemini", "gemini-4-hydrogen", ["gemini-4-neon"])
+    assert gone.kind == "retired" and "no longer lists" in gone.what
 
 
 def test_extra_prompts_join_the_run_under_their_own_topic_and_are_never_asked_twice(client, db, client_a, admin_user, keys):
@@ -314,7 +408,7 @@ def test_a_run_marks_prompts_that_name_the_brand(db, client_a, keys, monkeypatch
     client_a.client_name, client_a.domain = "Absolutely Natural", "absolutelynatural.com"
     db.commit()
     _watch(db, client_a, [("a", "Is Absolutely Natural any good?"), ("b", "Best mineral sunscreen?")])
-    monkeypatch.setattr(platforms, "ask", lambda platform, prompt: platforms.PlatformAnswer(text="Absolutely Natural, I know little.", input_tokens=1, output_tokens=1))
+    monkeypatch.setattr(platforms, "ask", lambda platform, prompt, reading=None: platforms.PlatformAnswer(text="Absolutely Natural, I know little.", input_tokens=1, output_tokens=1))
     run = runner.run_for_client(db, client_a)
     rows = {(r.query_text, r.platform): r for r in db.query(LlmResponse).filter(LlmResponse.run_id == run.id)}
     asked = rows[("Is Absolutely Natural any good?", "ChatGPT")]
@@ -384,3 +478,24 @@ def test_counts_against_a_month_with_more_runs_are_brought_to_the_same_number_of
     pair = report._pair(1, 4, 1 / 4)
     assert pair["previous"] == 1.0 and pair["delta"] == 0.0
     assert report._pair(3, 2)["previous"] == 2 and report._pair(3, None, 0.5)["previous"] is None
+
+
+def test_a_client_can_switch_the_memory_reading_off(client, db, client_a, admin_user, keys, monkeypatch):
+    _watch(db, client_a, [("a", "p1")])
+    h = client_header(client_a.id, admin_user.email)
+    got = client.get("/v2/llm/settings", headers=h).json()
+    assert got["ask_memory"] is True and got["calls_per_run"] == 3
+    body = {"brand_name": got["brand_name"], "brand_patterns": got["brand_patterns"], "competitors": [], "ask_memory": False}
+    saved = client.put("/v2/llm/settings", json=body, headers=h).json()
+    assert saved["ask_memory"] is False and saved["calls_per_run"] == 2
+    assert next(p for p in saved["platforms"] if p["key"] == "openai")["readings"] == ["search"]
+    # Saving without the switch (an older screen) leaves it as it was.
+    del body["ask_memory"]
+    assert client.put("/v2/llm/settings", json=body, headers=h).json()["ask_memory"] is False
+
+    monkeypatch.setattr(platforms, "ask", lambda platform, prompt, reading=None: platforms.PlatformAnswer(text="nothing", input_tokens=1, output_tokens=1))
+    run = runner.run_for_client(db, client_a)
+    rows = db.query(LlmResponse).filter(LlmResponse.run_id == run.id).all()
+    assert run.total_calls == 2 and {r.reading for r in rows} == {"search"}
+    trend = client.get("/v2/llm/overview", headers=h).json()["trend"]
+    assert trend[-1]["all_search"] is True

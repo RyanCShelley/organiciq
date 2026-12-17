@@ -29,6 +29,7 @@ from app.ingestion.crawler.fetch import USER_AGENT, challenge_reason
 from app.ingestion.crawler.parse import parse_page
 from app.ingestion.crawler.safe_http import PublicOnlyTransport
 from app.models.client import Client
+from app.llm_visibility.report import headline
 from app.models.llm_visibility import LlmResponse, LlmRun
 from app.services import llm_evidence
 
@@ -69,7 +70,7 @@ def llm_winners(db: Session, client: Client, search: str) -> dict[str, Any]:
         return {"ok": False, "reason": "No LLM visibility run has been done for this client yet."}
     prompt = " ".join(keyword.paired_ai_prompt.split())
     rows = [
-        r for r in db.query(LlmResponse).filter(LlmResponse.run_id == run.id)
+        r for r in headline(db.query(LlmResponse).filter(LlmResponse.run_id == run.id).all())
         if r.visibility_type != "Error" and " ".join(r.query_text.split()).lower() == prompt.lower()
     ]
     if not rows:

@@ -57,6 +57,8 @@ export type QueryRow = {
   top_competitors: { name: string; count: number }[];
 };
 
+export type ReadingCount = { answers: number; mentioned: number; cited: number };
+
 export type LlmOverview = {
   brand: string;
   runs: LlmRunInfo[];
@@ -71,7 +73,10 @@ export type LlmOverview = {
   share_of_voice?: SovRow[];
   queries?: QueryRow[];
   movers?: { improved: QueryRow[]; declined: QueryRow[] };
-  trend?: { run_id: string; started_at: string; visibility_rate: number; mentions: number; citations: number }[];
+  /** `all_search`: every platform in the run was asked with web search on. */
+  trend?: { run_id: string; started_at: string; visibility_rate: number; mentions: number; citations: number; all_search?: boolean }[];
+  /** Each platform's answers with search on and from memory, side by side. A side is null where the run has none. */
+  readings?: { platform: string; memory: ReadingCount | null; search: ReadingCount | null }[];
   errors?: { platform: string; message: string; count: number }[];
   other_brands?: { name: string; count: number }[];
   brand_check?: {
@@ -94,7 +99,9 @@ export type LlmSettings = {
   prompts: number;
   clusters: string[];
   extra_prompts: { id: string; prompt: string; topic_cluster: string }[];
-  platforms: { key: string; name: string; enabled: boolean }[];
+  /** Runs also ask each platform with web search off. */
+  ask_memory?: boolean;
+  platforms: { key: string; name: string; enabled: boolean; model?: string; readings?: ("memory" | "search")[] }[];
   calls_per_run: number;
 };
 
@@ -103,6 +110,9 @@ export type LlmResponseRow = {
   keyword: string | null;
   topic_cluster: string | null;
   platform: string;
+  /** search: web search was on. memory: it was off. */
+  reading?: "search" | "memory";
+  model?: string | null;
   visibility: string | null;
   asked_by_name: boolean;
   brand_mentioned: boolean;

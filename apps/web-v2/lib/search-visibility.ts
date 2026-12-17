@@ -43,9 +43,56 @@ export type SvAnnotation = {
   notes: string | null;
 };
 
+/** One line of the all-search table. Google's total line carries the listed-search sums beside the property totals. */
+export type SvAllTotals = {
+  terms: number;
+  page_one: number;
+  clicks: number;
+  impressions: number;
+  position: number | null;
+  listed_clicks?: number;
+  listed_impressions?: number;
+};
+export type SvAllPair = { now: SvAllTotals; before: SvAllTotals };
+export type SvAllSearch = {
+  google: SvAllPair & { brand: SvAllPair; non_brand: SvAllPair; site_totals: boolean };
+  bing: SvAllPair & { from: string | null; to: string | null };
+  watchlist: { terms: number; google: SvAllTotals; bing: SvAllTotals };
+  brand_words: string[];
+};
+export type SvBehind = {
+  engine: "google" | "bing";
+  scope: "all" | "brand" | "non_brand" | "watched" | "unwatched";
+  metric: "clicks" | "impressions" | "terms" | "page_one";
+};
+export type SvAllTerm = { query: string; impressions: number; clicks: number; position: number | null; watched: boolean; brand: boolean };
+export type SvAllTerms = { total: number; terms: SvAllTerm[] };
+
+export type SvEngineNumbers = { impressions: number; clicks: number; position: number | null };
+export type SvSuggestion = {
+  id: string;
+  term: string;
+  reason: string;
+  written_by: "ai" | "numbers";
+  topic: string | null;
+  swap: { id: string; term: string } | null;
+  google: SvEngineNumbers | null;
+  bing: SvEngineNumbers | null;
+  page: string | null;
+};
+export type SvSuggestions = {
+  generated_at: string | null;
+  stale: boolean;
+  ai_available: boolean;
+  window_days: number;
+  skipped: number;
+  suggestions: SvSuggestion[];
+};
+
 export type Sv = {
   from: string;
   to: string;
+  all_search: SvAllSearch;
   buckets: { id: string; name: string }[];
   terms_total: number;
   now: SvTotals;

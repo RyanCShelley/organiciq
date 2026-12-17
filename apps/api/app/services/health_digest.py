@@ -212,6 +212,22 @@ def build_digest(db: Session, *, now: datetime | None = None) -> Digest:
     return digest
 
 
+def model_problems(today: date) -> list[Problem]:
+    """The AI models a visibility run asks: one that is gone is said every day, a newer one only on Mondays."""
+    from app.llm_visibility import model_check
+
+    try:
+        findings = model_check.check()
+    except Exception:  # noqa: BLE001
+        logger.exception("AI model check failed")
+        return []
+    return [
+        Problem("AI visibility (all clients)", "AI models", f.kind, f.what, f.fix)
+        for f in findings
+        if f.kind == "retired" or today.weekday() == 0
+    ]
+
+
 def render(digest: Digest, *, today: date) -> tuple[str, str]:
     if digest.healthy:
         return (
@@ -288,6 +304,7 @@ def maybe_send_health_digest(db: Session) -> bool:
         return False
 
     digest = build_digest(db, now=now)
+    digest.problems.extend(model_problems(today))
     subject, body = render(digest, today=today)
     # Recorded before sending: a mail server that is down should not make the
     # worker retry every two seconds all afternoon.

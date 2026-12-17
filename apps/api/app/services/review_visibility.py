@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from app.models.bing_stats import FactBingQueryStat
 from app.models.client import Client
 from app.models.gsc import FactGscQueryPage
+from app.llm_visibility.report import headline
 from app.models.llm_visibility import LlmResponse, LlmRun
 from app.models.watchlist import WatchlistBucket, WatchlistKeyword
 from app.services.monthly_review import parse_month, pct_change, previous_month
@@ -162,8 +163,8 @@ def _llm(db: Session, client: Client, month: str) -> dict[str, Any] | None:
         older = done.filter(LlmRun.started_at < latest.started_at).order_by(LlmRun.started_at.desc()).first()
         prev_runs = [older] if older else []
     scale = len(runs) / len(prev_runs) if prev_runs else 1.0
-    rows = [r for run in runs for r in db.query(LlmResponse).filter(LlmResponse.run_id == run.id).all()]
-    prev_rows = [r for run in prev_runs for r in db.query(LlmResponse).filter(LlmResponse.run_id == run.id).all()] if prev_runs else None
+    rows = headline([r for run in runs for r in db.query(LlmResponse).filter(LlmResponse.run_id == run.id).all()])
+    prev_rows = headline([r for run in prev_runs for r in db.query(LlmResponse).filter(LlmResponse.run_id == run.id).all()]) if prev_runs else None
     return {
         "run_date": runs[-1].started_at.date().isoformat(),
         "run_dates": [r.started_at.date().isoformat() for r in runs],

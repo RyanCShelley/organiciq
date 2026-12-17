@@ -215,7 +215,8 @@ def brand_keys(client: Client) -> list[str]:
     A search that names the business is navigation. No page or link change moves it, so the
     plan does not prescribe one (the same rule the settings' "other names the brand is searched by" serves).
     """
-    host = (client.domain or "").lower().removeprefix("www.").split("/")[0].split(".")[0]
+    # The domain is sometimes saved as a full address; without this the "name" came out as "https:".
+    host = re.sub(r"^[a-z]+://", "", (client.domain or "").lower()).removeprefix("www.").split("/")[0].split(".")[0]
     names = [client.client_name or "", host.replace("-", " ").replace("_", " "), *(client.brand_aliases or [])]
     keys = {" ".join(n.lower().split()) for n in names}
     return sorted(k for k in keys if len(k) >= 3)

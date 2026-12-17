@@ -23,6 +23,7 @@ export async function saveLlmSettingsAction(
     brand_patterns: string[];
     competitors: { domain: string; name: string; patterns: string[] }[];
     check_cadence?: "daily" | "weekly" | "monthly";
+    ask_memory?: boolean;
   },
 ): Promise<LlmResult<LlmSettings>> {
   try {
@@ -34,7 +35,7 @@ export async function saveLlmSettingsAction(
 
 export async function llmResponsesAction(clientId: string, runId: string): Promise<LlmResult<LlmResponseRow[]>> {
   try {
-    return { ok: true, value: await apiFetch<LlmResponseRow[]>(`/v2/llm/runs/${runId}/responses`, { clientId }) };
+    return { ok: true, value: await apiFetch<LlmResponseRow[]>(`/v2/llm/runs/${runId}/responses?readings=all`, { clientId }) };
   } catch (error) {
     return failure(error, "The run could not be read: the API did not answer.");
   }

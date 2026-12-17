@@ -63,6 +63,12 @@ def brand_config(db: Session, client: Client) -> analysis.BrandConfig:
     return analysis.BrandConfig(name, [p.lower() for p in patterns], bare_domain(client.domain), competitors)
 
 
+def asks_memory(db: Session, client: Client) -> bool:
+    """Whether this client's runs also ask each platform with web search off. On unless it was switched off."""
+    saved = db.query(ClientLlmSettings.ask_memory).filter(ClientLlmSettings.client_id == client.id).scalar()
+    return True if saved is None else bool(saved)
+
+
 def clean_prompt(text: str | None) -> str:
     return re.sub(r"\s+", " ", text or "").strip()
 
@@ -91,11 +97,14 @@ def prompts_for(db: Session, client: Client) -> list[dict]:
     return out
 
 
-def _ask_one(platform: str, item: dict, config: analysis.BrandConfig) -> dict:
-    """One prompt on one platform, analysed. Never raises: an error becomes an Error row."""
-    base = {"platform": platforms.DISPLAY[platform], "query_text": item["prompt"], "keyword": item["keyword"], "topic_cluster": item["cluster"]}
+def _ask_one(platform: str, item: dict, config: analysis.BrandConfig, reading: str = platforms.SEARCH) -> dict:
+    """One prompt on one platform, one reading, analysed. Never raises: an error becomes an Error row."""
+    base = {
+        "platform": platforms.DISPLAY[platform], "reading": reading, "model": platforms.model(platform),
+        "query_text": item["prompt"], "keyword": item["keyword"], "topic_cluster": item["cluster"],
+    }
     try:
-        answer = platforms.ask(platform, item["prompt"])
+        answer = platforms.ask(platform, item["prompt"], reading)
         result = analysis.analyze(answer.text, answer.citations, config)
         by_name = analysis.names_brand(item["prompt"], config)
         known = [config.brand_name, *(name for name, _ in config.competitors)]
@@ -115,7 +124,7 @@ def _ask_one(platform: str, item: dict, config: analysis.BrandConfig) -> dict:
             "total_brands": len(result.all_brands_ordered),
             "full_response": answer.text,
             "tokens_used": answer.input_tokens + answer.output_tokens,
-            "estimated_cost_usd": platforms.cost_usd(platform, answer.input_tokens, answer.output_tokens),
+            "estimated_cost_usd": answer.cost_usd if answer.cost_usd is not None else platforms.cost_usd(platform, answer.input_tokens, answer.output_tokens, answer.searches),
             "error": None,
         }
     except Exception as exc:  # noqa: BLE001
@@ -131,7 +140,9 @@ def run_for_client(db: Session, client: Client, *, triggered_by: str = "schedule
         raise NothingToRun("No AI platform has an API key on this install.")
 
     config = brand_config(db, client)
-    run = LlmRun(client_id=client.id, platforms=chosen, total_calls=len(items) * len(chosen), triggered_by=triggered_by)
+    memory = asks_memory(db, client)
+    asks = [(p, reading) for p in chosen for reading in platforms.readings_for(p, memory=memory)]
+    run = LlmRun(client_id=client.id, platforms=chosen, total_calls=len(items) * len(asks), triggered_by=triggered_by)
     db.add(run)
     db.commit()
     run_id, client_id = run.id, client.id
@@ -142,7 +153,7 @@ def run_for_client(db: Session, client: Client, *, triggered_by: str = "schedule
         # One pool per platform, all running together; results are written here, in one thread and one session.
         pools = {p: ThreadPoolExecutor(max_workers=PER_PLATFORM_CONCURRENCY) for p in chosen}
         try:
-            futures = [pools[p].submit(_ask_one, p, item, config) for p in chosen for item in items]
+            futures = [pools[p].submit(_ask_one, p, item, config, reading) for p, reading in asks for item in items]
             for future in as_completed(futures):
                 check_stop()
                 row = future.result()

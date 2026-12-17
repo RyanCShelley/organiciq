@@ -48,6 +48,8 @@ class SettingsIn(BaseModel):
     brand_patterns: list[str] = Field(min_length=1, max_length=10)
     competitors: list[CompetitorIn] = Field(default_factory=list, max_length=10)
     check_cadence: Literal["daily", "weekly", "monthly"] = "weekly"
+    #: None leaves the saved choice as it is.
+    ask_memory: bool | None = None
 
 
 def _clean(values: list[str]) -> list[str]:
@@ -71,11 +73,13 @@ def get_llm_settings(
     enabled = platforms.enabled_platforms()
     settings_row = db.query(ClientLlmSettings).filter(ClientLlmSettings.client_id == client.id).one_or_none()
     cadence = settings_row.check_cadence if settings_row and settings_row.check_cadence in ("daily", "weekly", "monthly") else "weekly"
+    memory = settings_row.ask_memory if settings_row else True
     return {
         "brand_name": config.brand_name,
         "brand_patterns": config.brand_patterns,
         "domain": config.domain,
         "check_cadence": cadence,
+        "ask_memory": memory,
         "competitors": [
             {"domain": bare_domain(d), "name": name, "patterns": patterns}
             for d, (name, patterns) in zip(client.competitor_domains or [], config.competitors)
@@ -88,8 +92,11 @@ def get_llm_settings(
             .filter(ClientLlmPrompt.client_id == client.id)
             .order_by(ClientLlmPrompt.topic_cluster, ClientLlmPrompt.created_at)
         ],
-        "platforms": [{"key": p, "name": platforms.DISPLAY[p], "enabled": p in enabled} for p in platforms.PLATFORMS],
-        "calls_per_run": len(prompts) * len(enabled),
+        "platforms": [
+            {"key": p, "name": platforms.DISPLAY[p], "enabled": p in enabled, "model": platforms.model(p), "readings": list(platforms.readings_for(p, memory=memory))}
+            for p in platforms.PLATFORMS
+        ],
+        "calls_per_run": len(prompts) * sum(len(platforms.readings_for(p, memory=memory)) for p in enabled),
     }
 
 
@@ -119,6 +126,8 @@ def save_llm_settings(
         db.add(row)
     row.brand_name, row.brand_patterns, row.competitors = payload.brand_name.strip(), patterns, competitors
     row.check_cadence = payload.check_cadence
+    if payload.ask_memory is not None:
+        row.ask_memory = payload.ask_memory
     db.commit()
     return get_llm_settings(client, _, db)
 
@@ -278,11 +287,13 @@ def llm_run_responses(
     client: Annotated[Client, Depends(require_client)],
     _: Annotated[AuthUser, Depends(require_sma_staff)],
     db: Annotated[Session, Depends(get_db)],
+    readings: str = "counted",
 ) -> list[dict]:
+    """A run's answers: the one counted per platform, or with `readings=all` the memory answers beside the search ones."""
     run = db.query(LlmRun).filter(LlmRun.id == run_id, LlmRun.client_id == client.id).one_or_none()
     if run is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="That run is not on this client.")
-    return report.run_responses(db, run)
+    return report.run_responses(db, run, both_readings=readings == "all")
 
 
 @router.post("/run", status_code=status.HTTP_202_ACCEPTED)
