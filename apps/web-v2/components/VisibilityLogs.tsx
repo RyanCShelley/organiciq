@@ -1,9 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { useState, useTransition } from "react";
 
-import { parseVisibilityCheckNotes, VisibilityCheckDrawer } from "@/components/VisibilityCheckDrawer";
+import { removeEntryAction } from "@/app/(app)/[clientSlug]/annotations/actions";
+import { parseVisibilityCheckNotes, todayIso, useVisibilityLog } from "@/components/VisibilityLogPanel";
 import type { Client } from "@/lib/api";
 
 export type VisibilityLogEntry = {
@@ -32,10 +34,30 @@ export function VisibilityLogs({
   initialEntries: VisibilityLogEntry[];
   error: string | null;
 }) {
-  const [entries, setEntries] = useState<VisibilityLogEntry[]>(initialEntries);
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const router = useRouter();
+  const visibilityLog = useVisibilityLog();
+  // The list is the server's: a save in the panel refreshes it. A removed log is hidden at once, before that refresh lands.
+  const [removed, setRemoved] = useState<Record<string, boolean>>({});
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [removeError, setRemoveError] = useState<string | null>(null);
+  const [removing, startRemove] = useTransition();
+  const entries = initialEntries.filter((e) => !removed[e.id]);
 
-  const today = new Date().toISOString().slice(0, 10);
+  const remove = (id: string) =>
+    startRemove(async () => {
+      setRemoveError(null);
+      const res = await removeEntryAction(client.id, id);
+      if (!res.ok) {
+        setRemoveError(res.error);
+        return;
+      }
+      setRemoved((prev) => ({ ...prev, [id]: true }));
+      setConfirmId(null);
+      visibilityLog.forget(id);
+      router.refresh();
+    });
+
+  const today = todayIso();
   const latest = entries[0] ?? null;
   const latestParsed = latest ? parseVisibilityCheckNotes(latest.notes) : null;
   const nextDue = latestParsed?.nextCheckDate || null;
@@ -52,16 +74,16 @@ export function VisibilityLogs({
         </div>
         <button
           type="button"
-          onClick={() => setDrawerOpen(true)}
+          onClick={() => visibilityLog.openLog()}
           className="cursor-pointer rounded-full bg-[#223540] px-4 py-2 text-xs font-semibold text-white hover:bg-[#00a99d]"
         >
           + Log visibility check
         </button>
       </header>
 
-      {error ? (
+      {error || removeError ? (
         <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">
-          {error}
+          {error || removeError}
         </p>
       ) : null}
 
@@ -132,11 +154,50 @@ export function VisibilityLogs({
                       {entry.description}
                     </h2>
                   </div>
-                  {parsed.nextCheckDate ? (
-                    <span className="rounded-full bg-[#e6f7f5] px-3 py-1 text-xs font-semibold text-[#00665f]">
-                      Next check: {formatDate(parsed.nextCheckDate)}
-                    </span>
-                  ) : null}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {parsed.nextCheckDate ? (
+                      <span className="rounded-full bg-[#e6f7f5] px-3 py-1 text-xs font-semibold text-[#00665f]">
+                        Next check: {formatDate(parsed.nextCheckDate)}
+                      </span>
+                    ) : null}
+                    {confirmId === entry.id ? (
+                      <>
+                        <span className="text-xs text-[#4a5560]">Remove this log?</span>
+                        <button
+                          type="button"
+                          disabled={removing}
+                          onClick={() => remove(entry.id)}
+                          className="cursor-pointer rounded-full bg-red-700 px-3 py-1 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-60"
+                        >
+                          {removing ? "Removing…" : "Remove"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmId(null)}
+                          className="cursor-pointer rounded-full border border-[#d3d7d9] bg-white px-3 py-1 text-xs font-semibold text-[#4a5560]"
+                        >
+                          Keep
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => visibilityLog.openLog({ entry: { id: entry.id, date: entry.date, description: entry.description, notes: entry.notes } })}
+                          className="cursor-pointer rounded-full border border-[#d3d7d9] bg-white px-3 py-1 text-xs font-semibold text-[#223540] hover:border-[#e6f7f5] hover:bg-[#e6f7f5]"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmId(entry.id)}
+                          className="cursor-pointer rounded-full border border-[#d3d7d9] bg-white px-3 py-1 text-xs font-semibold text-[#4a5560] hover:text-red-700"
+                        >
+                          Remove
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
 
                 <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -170,25 +231,6 @@ export function VisibilityLogs({
           })}
         </div>
       )}
-
-      <VisibilityCheckDrawer
-        open={drawerOpen}
-        clientId={client.id}
-        clientSlug={client.slug}
-        onClose={() => setDrawerOpen(false)}
-        onSaved={(saved) => {
-          setEntries((prev) => [
-            {
-              id: saved.id,
-              date: saved.date,
-              type: "visibility_check",
-              description: saved.description,
-              notes: saved.notes,
-            },
-            ...prev,
-          ]);
-        }}
-      />
     </section>
   );
 }
