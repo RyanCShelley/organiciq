@@ -77,6 +77,7 @@ def task_body(
     check_on: str | None,
     effort_min: int | None,
     record_url: str | None,
+    why_label: str = "Why this page",
 ) -> tuple[str, str]:
     """The task's name and description.
 
@@ -90,7 +91,7 @@ def task_body(
         lines.append(f"Page: {target_url}")
     if why:
         lines.append("")
-        lines.append("Why this page")
+        lines.append(why_label)
         lines.append(why)
     if done_when:
         lines.append("")

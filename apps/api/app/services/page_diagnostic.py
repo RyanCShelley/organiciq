@@ -509,6 +509,7 @@ def diagnose(
             focus=active_focus,
         )
         result["suggestions"], result["skipped_suggestions"] = found["suggestions"], found["skipped"]
+        result["ideas"] = found.get("ideas") or []
         # A rule that fired already says it; the unconfirmed version of the same advice would repeat it.
         if any(p["action_id"] == "V-4" for p in result["prescriptions"]):
             result["suggestions"] = [g for g in result["suggestions"] if g["id"] != "S-4"]

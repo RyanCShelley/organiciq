@@ -389,6 +389,14 @@ class GrowthActionRequest(BaseModel):
     candidate_page: str | None = Field(default=None, max_length=2048)
     #: The search the person selected. The results page read, and everything built from it, is this search's and no other's.
     search: str | None = Field(default=None, max_length=400)
+    #: The strategist's direction for this action, such as "Target the Southeast, do not restrict to Florida". It heads the task.
+    note: str | None = Field(default=None, max_length=600)
+    #: Words and phrases never to put forward for this action, on top of the client's own list.
+    exclude_terms: list[str] = Field(default_factory=list, max_length=50)
+    #: `search` is a term the strategist is aiming the page at. It is used even when the page does not show for it yet.
+    target: bool = False
+    #: The question to work the page toward for this action, in place of the watchlist keyword's paired prompt.
+    prompt: str | None = Field(default=None, max_length=400)
 
 
 def _month_or_last(month: str | None) -> str:
@@ -470,10 +478,15 @@ def build_growth_action(
         planned_month=_next_month(month),
         search=payload.search,
         winners_for=lambda search, intent, url, page_type, own, questions: _WINNERS.get(
-            (str(client.id), search, url, date.today().isoformat(), intent.get("serp_date")),
-            lambda: winners.gather(db, client, search=search, intent=intent, page_url=url, page_type=page_type, own=own, questions=questions),
+            # The note and the questions change what is asked, so they are part of what makes two comparisons the same one.
+            (str(client.id), search, url, date.today().isoformat(), intent.get("serp_date"), payload.note or "", tuple(q["question"] for q in questions or [])),
+            lambda: winners.gather(db, client, search=search, intent=intent, page_url=url, page_type=page_type, own=own, questions=questions, direction=payload.note),
         ),
         focus=active_focus,
+        note=payload.note,
+        exclude_terms=payload.exclude_terms,
+        target=payload.target,
+        prompt=payload.prompt,
     )
     if bundle.get("page"):
         bundle["page_history"] = page_history.for_page(db, client, bundle["page"])

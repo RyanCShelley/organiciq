@@ -132,8 +132,16 @@ def test_the_bundle_holds_the_core_parts_that_apply_and_the_extras_the_page_read
     watch(db, client_a)
     out = build(db, client_a, fake_diagnosis([sug("A-1"), sug("S-1"), sug("S-2"), sug("S-5"), sug("S-3"), sug("S-6")]), page=BLOG)
     assert out["ok"] and out["page"] == BLOG and out["search"] == "natural sunscreen reviews"
-    assert [p["id"] for p in out["parts"]] == ["A-1", "S-1", "S-2", "S-5"]
-    assert [p["core"] for p in out["parts"]] == [True, True, True, False]
+    # The searched phrasing is folded into the title and description part: one piece of work on the title, not two. Copy comes before
+    # what needs design.
+    # One part for the opening, one for the title. On an article read as informational the first part (matched to the searcher, which
+    # the helper drops) already says to answer at the top, so a second "answer the question" is not stacked on it.
+    assert [p["id"] for p in out["parts"]] == ["S-5", "S-2"]
+    assert [p["section"] for p in out["parts"]] == ["copy", "optional"]
+    left = {x["id"]: x["reason"] for x in out["left_out"]}
+    assert left["A-1"].startswith("Covered by the first part") and left["S-1"].startswith("Folded into")
+    assert not {"A-1", "S-1"} & {o["id"] for o in out["optional"]}, "a part covered by another is not offered again as an extra"
+    assert [p["core"] for p in out["parts"]] == [False, True]
     assert [o["id"] for o in out["optional"]] == ["S-3"]  # offered to add; S-6 is answered by choosing the page
 
 
@@ -150,9 +158,9 @@ def test_the_topics_paired_question_stands_in_for_a_core_part_the_page_read_coul
     watch(db, client_a)
     out = build(db, client_a, fake_diagnosis([sug("S-1")], skipped=[{"id": "A-1", "reason": "No LLM visibility run has been done."}]), page=BLOG)
     by = {p["id"]: p for p in out["parts"]}
-    assert by["A-1"]["title"] == "Answer “Best natural sunscreen for sensitive skin?” at the top of the page"
     assert "Best natural sunscreen for sensitive skin?" in " ".join(by["S-2"]["steps"])
-    assert [p["id"] for p in out["parts"]] == ["A-1", "S-1", "S-2"]
+    assert [p["id"] for p in out["parts"]] == ["S-1", "S-2"]
+    assert next(x for x in out["left_out"] if x["id"] == "A-1")["reason"].startswith("Covered by the first part")
 
 
 def test_faq_markup_is_offered_and_never_selected_for_the_person(db, client_a):
@@ -160,7 +168,7 @@ def test_faq_markup_is_offered_and_never_selected_for_the_person(db, client_a):
     watch(db, client_a)
     v7 = {"action_id": "V-7", "title": "Mark up the FAQ", "why": "It has one", "steps": ["Add FAQPage"], "evidence": []}
     out = build(db, client_a, fake_diagnosis([sug("A-1"), sug("S-1")], prescriptions=[v7]), page=BLOG)
-    assert [p["id"] for p in out["parts"]] == ["A-1", "S-1"], "markup is not a growth lever by default"
+    assert [p["id"] for p in out["parts"]] == ["S-1"], "markup is not a growth lever by default"
     offered = next(p for p in out["optional"] if p["id"] == "V-7")
     assert offered["confirmed_by_rule"] is True and offered["role"] == "optional"
 
@@ -176,12 +184,14 @@ def test_a_page_that_does_not_show_for_the_topic_is_refused(db, client_a):
 def test_the_draft_is_one_task_with_every_part_as_a_headed_checklist(db, client_a):
     data(db, client_a)
     watch(db, client_a, prompt="")
-    bundle = build(db, client_a, fake_diagnosis([sug("A-1", steps=("Write the answer",), evidence=("quoted",)), sug("S-1", steps=("Say it",))]), page=BLOG)
+    bundle = build(db, client_a, fake_diagnosis([sug("S-3", steps=("Tighten it",)), sug("S-1", steps=("Say it",), evidence=("quoted",))]), page=BLOG)
     d = ga.draft(bundle, "2026-10")
-    assert d["kind"] == "growth_action" and d["rule_id"] == "GA" and d["search"] == "natural sunscreen" and d["page"] == BLOG
-    assert d["title"] == "Growth action: /blogs/sun for “natural sunscreen”"
-    assert d["steps"] == ["# 1. Answer the question at the top", "Write the answer", "# 2. Use the phrasing people search", "Say it"]
-    assert "2 parts" in d["why"] and "Answer the question at the top: quoted" in d["evidence"]
+    # The task is named for the search it was built on, not the watchlist keyword that led to it.
+    assert d["kind"] == "growth_action" and d["rule_id"] == "GA" and d["search"] == "natural sunscreen reviews" and d["page"] == BLOG
+    assert d["title"] == "Growth action: /blogs/sun for “natural sunscreen reviews”"
+    assert d["steps"] == ["# 1. Use the phrasing people search", "Say it"]
+    assert d["why"].startswith("Help this ") and "“natural sunscreen reviews”" in d["why"] and "average position" in d["why"]
+    assert "Use the phrasing people search: quoted" in d["evidence"] and not any("best position" in e for e in d["evidence"])
 
 
 # ── the plan counts pages ────────────────────────────────────────────────────
@@ -272,3 +282,93 @@ def test_a_page_level_suggestion_from_traffic_or_leads_joins_the_action_when_it_
     leads_s = sug("L-S2", title="Check the way to an order", steps=("Look at the next step",))
     out = build(db, client_a, fake_diagnosis([sug("S-1")]), page=BLOG, extra_suggestions=[leads_s])
     assert [p["id"] for p in out["parts"]] == ["S-1", "L-S2"] and out["parts"][1]["name"] == "Check the way to an order"
+
+
+# ── what the strategist's review of four real tasks changed ───────────────────
+
+
+def test_a_finding_is_data_at_the_foot_and_an_optional_part_says_so(db, client_a):
+    data(db, client_a)
+    watch(db, client_a, prompt="")
+    lost = {"id": "T-S1", "title": "Start with the searches that lost the most", "why": "These fell.", "steps": ["“spf”: 90 to 40 impressions, 3 to 1 clicks, position 4 to 9", "Open each in Search Console."], "evidence": ["2 searches lost clicks"]}
+    bundle = ga.build(
+        db, client_a, SEP, "natural sunscreen", page=BLOG, diagnose=fake_diagnosis([sug("S-5", steps=("Rewrite it",)), sug("S-2", steps=("Add them",))]),
+        evidence_for=lambda s, u: {}, extra_suggestions=[lost],
+    )
+    assert {p["id"]: p["section"] for p in bundle["parts"]}["T-S1"] == "data"
+    d = ga.draft(bundle, "2026-10")
+    headings = [line for line in d["steps"] if line.startswith("# ")]
+    assert not any("lost the most" in h for h in headings), "a finding asks for no change, so it is not a checklist"
+    assert ga.heading({"id": "S-2", "name": "Add a short FAQ"}) == "Optional: Add a short FAQ" and ga.heading({"id": "S-5", "name": "Reread the title"}) == "Reread the title"
+    assert any(e.startswith("Finding: Start with the searches that lost the most") for e in d["evidence"])
+
+
+def test_the_strategists_note_leads_the_goal_and_the_style_guide_is_not_pasted_in(db, client_a):
+    data(db, client_a)
+    watch(db, client_a, prompt="")
+    client_a.style_notes = "Never say cheap. " * 40
+    bundle = ga.build(db, client_a, SEP, "natural sunscreen", page=BLOG, diagnose=fake_diagnosis([sug("S-5")]), evidence_for=lambda s, u: {},
+                      note="Target the Southeast, do not restrict to Florida", exclude_terms=["Florida"])
+    d = ga.draft(bundle, "2026-10")
+    assert d["why"].startswith("Strategist note: Target the Southeast, do not restrict to Florida")
+    assert not any("Never say cheap" in e for e in d["evidence"]) and "Excluded terms, not to be used: florida" in d["evidence"]
+
+
+def test_too_few_impressions_is_nothing_recommended_unless_the_term_is_a_target(db, client_a):
+    gsc(db, client_a, "mechanical contractors in florida", PROD, 7)
+    db.commit()
+    args = dict(page=PROD, search="mechanical contractors in florida", diagnose=fake_diagnosis([sug("S-5")]), evidence_for=lambda s, u: {})
+    out = ga.build(db, client_a, SEP, "mechanical contractors in florida", **args)
+    assert out["ok"] and out["parts"] == [] and "7 impressions" in out["nothing_recommended"]["reason"]
+    aimed = ga.build(db, client_a, SEP, "mechanical contractors in florida", target=True, **args)
+    assert [p["id"] for p in aimed["parts"]] == ["S-5"]
+
+
+def test_a_target_term_the_page_does_not_show_for_yet_is_worked_and_says_so(db, client_a):
+    data(db, client_a)
+    args = dict(page=PROD, search="mechanical contractors southeast", diagnose=fake_diagnosis([sug("S-5")]), evidence_for=lambda s, u: {})
+    assert "set it as a target term" in ga.build(db, client_a, SEP, "x", **args)["error"]
+    out = ga.build(db, client_a, SEP, "x", target=True, **args)
+    assert out["ok"] and [p["id"] for p in out["parts"]] == ["S-5"]
+    d = ga.draft(out, "2026-10")
+    assert "does not show for this term yet" in d["why"] and d["evidence"][0].startswith("No impressions for “mechanical contractors southeast” yet")
+
+
+def test_an_excluded_term_and_a_comparison_search_on_a_product_page_are_not_worked(db, client_a):
+    gsc(db, client_a, "natural tanning oil", PROD, 400)
+    gsc(db, client_a, "best tanning oil", PROD, 400)
+    db.commit()
+    client_a.excluded_terms = ["natural"]
+    args = dict(page=PROD, diagnose=fake_diagnosis([sug("S-5")]), evidence_for=lambda s, u: {})
+    banned = ga.build(db, client_a, SEP, "x", search="natural tanning oil", **args)
+    assert banned["parts"] == [] and "excluded for this client" in banned["nothing_recommended"]["reason"]
+    roundup = ga.build(db, client_a, SEP, "x", search="best tanning oil", **args)
+    assert roundup["parts"] == [] and roundup["ideas"][0]["kind"] == "content" and roundup["ideas"][0]["term"] == "best tanning oil"
+
+
+def test_a_prompt_set_for_the_action_replaces_the_paired_one(db, client_a):
+    data(db, client_a)
+    watch(db, client_a)
+    asked: list = []
+    out = ga.build(db, client_a, SEP, "natural sunscreen", page=COLL, diagnose=fake_diagnosis([sug("S-5")]), evidence_for=lambda s, u: {},
+                   prompt="Which sunscreens are reef safe?", winners_for=lambda s, i, u, t, own, questions: asked.extend(questions) or {})
+    assert out["prompt"] == "Which sunscreens are reef safe?" and out["prompt_source"] == "set for this action"
+    paired = ga.build(db, client_a, SEP, "natural sunscreen", page=COLL, diagnose=fake_diagnosis([sug("S-5")]), evidence_for=lambda s, u: {})
+    assert paired["prompt"] == "Best natural sunscreen for sensitive skin?" and paired["prompt_source"] == "paired with the watchlist keyword"
+
+
+def test_the_strategists_note_is_put_to_the_comparison_as_scope_not_as_evidence():
+    from app.services import winners
+
+    seen: list[str] = []
+
+    def ask(prompt):
+        seen.append(prompt)
+        return '{"best_page": {"verdict": "yes", "why": "w"}, "gaps": [], "missing_questions": []}'
+
+    args = dict(search="mechanical contractors", intent={}, page_url="https://x.example/a", page_type="Service", own={},
+                search_pages=[{"url": "https://w.example/", "read": True, "title": "W"}], llm_pages=[], llm={}, ask=ask)
+    winners.compare(**args, direction="Target the Southeast, do not restrict to Florida")
+    winners.compare(**args)
+    assert "THE STRATEGIST'S DIRECTION" in seen[0] and "Target the Southeast, do not restrict to Florida" in seen[0] and "it is not evidence about any page" in seen[0]
+    assert "STRATEGIST" not in seen[1]

@@ -76,9 +76,9 @@ def test_b_a_buying_search_on_a_product_page_gets_work_on_the_product_page(db, c
     out = build(db, client_a, read([sug("A-1"), sug("S-1"), sug("P-1"), sug("S-5")]), "spf 30 sunscreen", page=PROD, intent=BUY)
     ctx = out["context"]
     assert ctx["intent"]["intent"] == "transactional" and ctx["fit"]["level"] == "high" and ctx["mismatch"] is False and out["nothing_recommended"] is None and out["suggested_page"] is None
-    assert ids(out["parts"]) == ["IM-1", "S-1", "S-5"], "work on the product page, led by what a buyer needs; no answer or rewritten opening for a reader"
+    assert ids(out["parts"]) == ["IM-1", "S-5"], "work on the product page, led by what a buyer needs; no answer or rewritten opening for a reader, and the phrasing is part of the title work"
     assert out["parts"][0]["title"] == "Help the searcher decide on and buy this product"
-    assert [p["role"] for p in out["parts"]] == ["primary", "supporting", "supporting"], "one primary action; the rest support it"
+    assert [p["role"] for p in out["parts"]] == ["primary", "supporting"], "one primary action; the rest support it"
     assert ctx["validation"]["verdict"] != "reject"
 
 
@@ -96,9 +96,8 @@ def test_c_a_page_on_a_shared_template_keeps_the_change_in_its_own_content_and_f
     tpl = out["context"]["template"]
     assert tpl["shared"] is True and tpl["peers"] == 6 and tpl["pattern"] == "/products/" and tpl["basis"] == "inferred"
     by = {p["id"]: p for p in out["parts"] + out["optional"]}
-    assert by["P-1"]["scope"] == "page-specific" and "Do not change the template" in by["P-1"]["note"]
+    assert "P-1" not in by, "the first part already says how the page should open"
     assert by["V-7"]["scope"] == "template-wide" and "6 pages" in by["V-7"]["note"]
-    assert any("Do not change the template" in line for line in ga.draft(out, "2026-10")["evidence"])
 
 
 def test_c_without_a_site_crawl_the_template_is_unverified_not_assumed_free():
@@ -248,10 +247,12 @@ def test_natural_sunscreen_is_read_as_shopping_from_what_ranks_and_the_collectio
     watch(db, client_a)
     out = build(db, client_a, read([sug("A-1"), sug("S-1"), sug("P-1"), sug("S-5")], facts={"schema_types": ["CollectionPage"], "title": "Natural Sunscreen | Shop"}), "natural sunscreen", page=COLL, intent=found)
     lead = out["parts"][0]
-    assert out["context"]["fit"]["level"] == "high" and ids(out["parts"]) == ["IM-1", "S-1", "S-2", "S-5"]
+    assert out["context"]["fit"]["level"] == "high" and ids(out["parts"]) == ["IM-1", "S-5", "S-2"]
     assert lead["title"] == "Help the searcher find, compare and buy from the range"
-    steps = " ".join(lead["steps"])
-    assert "price and availability" in steps and "Message (Reassure me, observed)" in steps and "What ranks for this search: Collection pages" in steps
+    steps, seen = " ".join(lead["steps"]), " ".join(lead["evidence"])
+    assert "price and availability" in steps
+    # What ranks, and the need read from it, are context. As checklist lines they read as instructions.
+    assert "Message (Reassure me, observed)" in seen and "What ranks for this search: Collection pages" in seen and "What ranks" not in steps
     assert any("7 of 10 results" in e for e in lead["evidence"]) and any("Ranking content types: 7 category" in e for e in lead["evidence"])
     assert "A-1" in {x["id"] for x in out["left_out"]} and not {"A-1", "P-1"} & set(ids(out["parts"] + out["optional"]))
     assert any("Search intent: Transactional, secondary commercial" in e for e in ga.draft(out, "2026-12")["evidence"])

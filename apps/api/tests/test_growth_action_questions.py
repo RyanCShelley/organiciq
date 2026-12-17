@@ -96,8 +96,9 @@ def test_a_page_with_an_faq_is_told_which_questions_it_is_missing(db, client_a):
                                                              ("Best natural sunscreen for sensitive skin?", "prompt")], "the search itself is not a question and is not asked"
     part = next(p for p in out["parts"] if p["id"] == "S-2")
     assert part["title"] == "Add 2 missing questions to the page's FAQ" and part["name"] == "Add the missing questions to the FAQ"
-    assert part["steps"][0] == f"“{PAA[0]}” Seen in: People also ask, on the results page. It is the first thing asked."
-    assert part["steps"][1] == "“is natural sunscreen good for face” Seen in: a search this page shows for (40 impressions). People search it."
+    assert part["steps"][0].startswith("Copy change only:") and part["design"] == "copy", "nobody has to open the page to learn whether this needs design"
+    assert part["steps"][1] == f"“{PAA[0]}” Seen in: People also ask, on the results page. It is the first thing asked."
+    assert part["steps"][2] == "“is natural sunscreen good for face” Seen in: a search this page shows for (40 impressions). People search it."
     assert part["steps"][-1].startswith("Add them to the page's existing FAQ") and "5 questions checked, 2 not answered on the page" in part["evidence"]
     assert "model's reading" in part["why"]
 
@@ -106,7 +107,7 @@ def test_a_page_without_an_faq_gets_one_built_from_the_missing_questions_not_a_g
     site(db, client_a)
     out = build(db, client_a, [{"id": "Q2", "why": "Asked on the results page."}], has_faq=False, suggestions=(sug("S-5"), sug("S-2", title="Add a short FAQ from real questions")))
     parts = [p for p in out["parts"] if p["id"] == "S-2"]
-    assert len(parts) == 1 and parts[0]["title"] == "Add a short FAQ with 1 question people ask" and parts[0]["steps"][0].startswith(f"“{PAA[1]}”")
+    assert len(parts) == 1 and parts[0]["title"] == "Add a short FAQ with 1 question people ask" and parts[0]["steps"][0].startswith("Needs a layout change:") and parts[0]["design"] == "layout" and parts[0]["steps"][1].startswith(f"“{PAA[1]}”")
     assert parts[0]["steps"][-1] == "Put them in a short FAQ section on the page." and "FAQPage" not in " ".join(parts[0]["steps"]), "markup is not a default step"
 
 

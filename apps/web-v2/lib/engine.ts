@@ -92,6 +92,8 @@ export const REJECTION_REASONS: RejectionReason[] = [
   { key: "crawl_misread", label: "Incorrect crawl interpretation" },
   { key: "duplicate", label: "Duplicate recommendation" },
   { key: "low_value", label: "Low business value" },
+  { key: "wrong_term", label: "Wrong focus term" },
+  { key: "design_constraint", label: "Design or brand constraint" },
 ];
 
 export type ChecklistItem = {
@@ -590,6 +592,10 @@ export type GrowthPart = {
   /** Where the change lands: page-specific, template-wide, sitewide or new supporting content. */
   scope?: string;
   note?: string;
+  /** Where the part sits in the task: words changed in place, something that needs design, or a finding that asks for no change. */
+  section?: "copy" | "optional" | "data";
+  /** For FAQ work: a copy change into a section the page has, or a layout change. */
+  design?: "copy" | "layout";
   custom?: boolean;
   tool?: string | null;
   needs_to_confirm?: string;
@@ -614,6 +620,15 @@ export type GrowthActionBundle =
       page: string;
       chosen: TopicPage;
       search: string;
+      /** The strategist's direction for the action, the terms never to put forward, and whether the term is a target the page does not show for yet. */
+      note?: string | null;
+      excluded_terms?: string[];
+      target?: boolean;
+      /** The question the action works toward, and whether it was set for this action or is the watchlist keyword's paired prompt. */
+      prompt?: string | null;
+      prompt_source?: string | null;
+      /** Worth doing, but not work on this page: an article a comparison search needs, or a change to propose to the client. */
+      ideas?: { kind: "content" | "pitch"; term: string; impressions: number | null; position: number | null; why: string }[];
       parts: GrowthPart[];
       left_out: { id: string; name: string; reason: string }[];
       optional: GrowthPart[];

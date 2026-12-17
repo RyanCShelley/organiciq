@@ -20,6 +20,7 @@ from typing import Any
 
 from app.decisions import action_context as ac
 from app.decisions import serp_intent
+from app.decisions import term_rules
 from app.decisions.catalog import PageFacts, _mentions
 from app.decisions.ctr_curve import MIN_RECOVERABLE_CLICKS, expected_ctr_percent
 from app.ingestion.crawler.parse import ParsedPage
@@ -94,9 +95,27 @@ def _item(id_: str, title: str, why: str, steps: list[str], needs: str, evidence
     }
 
 
+#: A first "paragraph" shorter than this is a label or a promotion ("15% off your first order"), not the page's opening.
+MIN_OPENING_WORDS = 8
+
+
+def opening_section(parsed: ParsedPage):
+    """The section the page opens with: the main heading's, or the first after it that has a real paragraph.
+
+    Sections above the main heading are the site's menu and banners. A site menu with headings of its own ("Capabilities
+    Overview") was read as the opening of every page on that site, and a product page's opening as its discount banner.
+    """
+    sections = list(parsed.sections)
+    h1 = " ".join((parsed.h1 or "").split()).lower()
+    start = next((i for i, sec in enumerate(sections) if h1 and " ".join(sec.heading.split()).lower() == h1), 0)
+    after = sections[start:]
+    real = next((sec for sec in after if len(sec.first_paragraph.split()) >= MIN_OPENING_WORDS), None)
+    return real or next((sec for sec in after if sec.first_paragraph.strip()), None)
+
+
 def _opening(parsed: ParsedPage) -> str:
     """The page's first headed passage as it reads now: the main heading and the paragraph under it."""
-    first = next((sec for sec in parsed.sections if sec.first_paragraph.strip()), None)
+    first = opening_section(parsed)
     paragraph = " ".join(first.first_paragraph.split())[:240] if first else ""
     return f"Main heading: “{parsed.h1 or '(none)'}”." + (f" The first paragraph reads: “{paragraph.rstrip('.')}”." if paragraph else " No opening paragraph was found.")
 
@@ -265,6 +284,8 @@ def suggest(
 
     # S-1: phrasing people search that the title and main heading do not use.
     brand = evidence.get("brand_keys") or []
+    excluded = term_rules.clean_excluded(evidence.get("excluded_terms"))
+    kind_of_page = (page_type or {}).get("type") or ac.OTHER
     related = [
         q for q in page_queries
         if q["query"] != " ".join(search.lower().split())
@@ -272,33 +293,54 @@ def suggest(
         and len(_tokens(q["query"]) & wanted) >= min(2, len(wanted))
         and q["impressions"] >= 20
     ]
-    missing = [q for q in related if not _mentions(q["query"], parsed.title) and not _mentions(q["query"], parsed.h1)][:3]
+    said = lambda q: term_rules.says(q["query"], parsed.title) or term_rules.says(q["query"], parsed.h1)  # noqa: E731
+    # The searches this page already ranks well for with its present title. A rewrite must go on saying them.
+    protect = [q for q in related if float(q.get("position") or 99) <= term_rules.PROTECT_POSITION and term_rules.says(q["query"], parsed.title)][:3]
+    missing: list[dict[str, Any]] = []
+    ideas: list[dict[str, Any]] = []
+    dropped: list[str] = []
+    for q in related:
+        if said(q):
+            continue
+        banned = term_rules.excluded_by(q["query"], excluded)
+        if banned:
+            dropped.append(f"“{q['query']}” (excluded: “{banned}”)")
+        elif term_rules.is_listicle(q["query"]) and kind_of_page in (ac.PRODUCT, ac.SERVICE, ac.LOCATION, ac.LANDING):
+            # A round-up search is answered by an article. It is kept as an idea for one, never as a title for this page.
+            ideas.append({"kind": "content", "term": q["query"], "impressions": q["impressions"], "position": q["position"],
+                          "why": f"A comparison search ({q['impressions']:,} impressions at position {q['position']}). It needs a round-up or guide, not a {((page_type or {}).get('name') or 'page').lower()}."})
+        elif float(q.get("position") or 99) > term_rules.MAX_PHRASING_POSITION:
+            dropped.append(f"“{q['query']}” (position {q['position']}, too far back for wording to move)")
+        else:
+            missing.append(q)
+    missing = missing[:3]
     if "S-1" in suppressed:
         skipped.append({"id": "S-1", "name": "Use the phrasing people actually search", "reason": suppressed["S-1"]})
     elif missing:
-        slug = url.split("?")[0].rstrip("/").rsplit("/", 1)[-1].replace("-", " ").lower()
         steps = [
             f"“{q['query']}”: {q['impressions']:,} impressions at position {q['position']}, in neither the title nor the main heading."
             for q in missing
         ]
         steps.append(f"Today the title reads “{parsed.title}” and the main heading “{parsed.h1}”.")
-        steps.append("Work the closest natural phrasing into the title, and into the main heading if it reads well. Do not stuff it.")
-        top = missing[0]["query"]
-        in_slug = all(t in slug for t in _tokens(top))
         steps.append(
-            f"The URL ({url.split('/')[-1]}) {'already carries' if in_slug else 'does not carry'} the words of “{top}”. "
-            "Changing a live address needs a redirect, so treat the URL as a note and not a first move."
+            "Work the closest natural phrasing into the title and the description first. Change the main heading only if it is a bare label "
+            "that does not say what the page is. Leave a brand line or slogan as it is and use a subheading or the intro instead. Do not stuff it."
         )
+        if protect:
+            steps.append("Keep in the title, because the page already ranks for them: " + ", ".join(f"“{q['query']}” (position {q['position']})" for q in protect) + ".")
         out.append(
             _item(
                 "S-1",
                 "Use the phrasing people actually search",
-                "The page already ranks for these longer searches. Saying them in the title or heading is the cheapest way to line the page up with them.",
+                "The page already ranks for these longer searches. Saying them in the title or description is the cheapest way to line the page up with them.",
                 steps,
                 "A person's judgment that the wording reads naturally. No data is missing.",
-                [f"Page queries from Search Console, {len(page_queries)} with impressions"],
+                [f"Page queries from Search Console, {len(page_queries)} with impressions"] + ([f"Left out: {'; '.join(dropped[:4])}"] if dropped else []),
             )
         )
+        out[-1]["protect"] = [q["query"] for q in protect]
+    elif dropped or ideas:
+        skipped.append({"id": "S-1", "name": "Use the phrasing people actually search", "reason": "Every longer search found was left out: " + "; ".join((dropped + [f"“{i['term']}” (a comparison search)" for i in ideas])[:4]) + "."})
 
     # S-5 / MC-1: underperforming CTR across page 1-2, deduped cleanly.
     impressions, clicks, position = row["impressions"], row["clicks"], float(row["position"])
@@ -386,12 +428,12 @@ def suggest(
     seen_q: set[str] = set()
     for q in raw_paa:
         norm = " ".join(str(q).lower().split())
-        if norm and norm not in seen_q:
+        if norm and norm not in seen_q and term_rules.usable_question(str(q)) and not term_rules.excluded_by(str(q), excluded):
             seen_q.add(norm)
             if not facts.has_faq_section or norm not in existing_faq_qs:
                 combined_questions.append({"question": str(q), "label": f"“{q}” (People also ask, on the results page)"})
     for q in page_queries:
-        if _is_question(q.get("query") or ""):
+        if _is_question(q.get("query") or "") and term_rules.usable_question(q["query"], int(q.get("impressions") or 0)) and not term_rules.excluded_by(q["query"], excluded):
             norm = " ".join(q["query"].lower().split())
             if norm and norm not in seen_q:
                 seen_q.add(norm)
@@ -491,7 +533,7 @@ def suggest(
             }
         )
 
-    return {"suggestions": order_by_focus(out, focus), "skipped": skipped}
+    return {"suggestions": order_by_focus(out, focus), "skipped": skipped, "ideas": ideas}
 
 
 def suggest_traffic(*, lost: list[dict[str, Any]], unit: dict[str, Any] | None, focus: str | None = None) -> dict[str, list[dict[str, Any]]]:

@@ -383,4 +383,6 @@ REJECTION_REASONS = {
     "crawl_misread": "Incorrect crawl interpretation",
     "duplicate": "Duplicate recommendation",
     "low_value": "Low business value",
+    "wrong_term": "Wrong focus term",
+    "design_constraint": "Design or brand constraint",
 }

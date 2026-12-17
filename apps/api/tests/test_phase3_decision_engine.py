@@ -26,7 +26,7 @@ from tests.test_growth_action_context import ids, read
 # ── Area 1: Reviewer Feedback (all 8 rejection reasons) ──────────────────────
 
 
-def test_rejection_reasons_endpoint_returns_all_eight_reasons_and_requires_auth(client, client_a, admin_user):
+def test_rejection_reasons_endpoint_returns_every_reason_and_requires_auth(client, client_a, admin_user):
     unauth = client.get("/v2/engine/rejection-reasons")
     assert unauth.status_code == 401
 
@@ -34,7 +34,7 @@ def test_rejection_reasons_endpoint_returns_all_eight_reasons_and_requires_auth(
     res = client.get("/v2/engine/rejection-reasons", headers=client_header(client_a.id, admin_user.email))
     assert res.status_code == 200
     reasons = res.json()["reasons"]
-    assert len(reasons) == 8
+    assert len(reasons) == 10 and {"wrong_term", "design_constraint"} <= {r["key"] for r in reasons}
     assert [(r["key"], r["label"]) for r in reasons] == list(ac.REJECTION_REASONS.items())
 
 
@@ -323,7 +323,9 @@ def test_growth_action_build_focus_ordering_for_visibility_traffic_and_leads(db,
     )
     assert vis["focus"] == "visibility"
     assert vis["focus_order_reason"] == FOCUS_ORDER_REASONS["visibility"]
-    assert ids(vis["parts"]) == ["IM-1", "A-1", "S-1", "S-2", "MC-1", "P-1", "L-S1", "L-S2", "F-1"]
+    # One part for the opening and one for the title: the answer and the rewritten opening are covered by the first part, and the phrasing
+    # is folded into the description. What needs design comes last.
+    assert ids(vis["parts"]) == ["IM-1", "MC-1", "L-S1", "L-S2", "F-1", "S-2"]
     assert vis["parts"][0]["role"] == "primary"
     assert all(p["role"] == "supporting" for p in vis["parts"][1:])
 
@@ -333,7 +335,7 @@ def test_growth_action_build_focus_ordering_for_visibility_traffic_and_leads(db,
         signals_for=lambda s: {"reading": reading("informational")},
     )
     assert trf["focus"] == "traffic"
-    assert ids(trf["parts"]) == ["MC-1", "P-1", "IM-1", "S-1", "A-1", "S-2", "L-S1", "L-S2", "F-1"]
+    assert ids(trf["parts"]) == ["MC-1", "IM-1", "L-S1", "L-S2", "F-1", "S-2"]
     assert trf["parts"][0]["id"] == "MC-1" and trf["parts"][0]["role"] == "primary"
 
     leads = ga.build(
@@ -342,7 +344,7 @@ def test_growth_action_build_focus_ordering_for_visibility_traffic_and_leads(db,
         signals_for=lambda s: {"reading": reading("informational")},
     )
     assert leads["focus"] == "leads"
-    assert ids(leads["parts"]) == ["F-1", "L-S2", "L-S1", "P-1", "MC-1", "IM-1", "S-1", "S-2", "A-1"]
+    assert ids(leads["parts"]) == ["F-1", "L-S2", "L-S1", "MC-1", "IM-1", "S-2"]
     assert leads["parts"][0]["id"] == "F-1" and leads["parts"][0]["role"] == "primary"
 
 

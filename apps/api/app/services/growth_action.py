@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 from app.core.urls import url_variants
 from app.decisions import action_context as ac
 from app.decisions import serp_intent
+from app.decisions import term_rules
 from app.decisions import visibility_candidates as vc
 from app.decisions.checklists import checklist_for
 from app.decisions.faq_links import FAQ_PAGE_RE as _FAQ_PAGE
@@ -56,6 +57,27 @@ NOT_BY_COUNT = ("V-4", "S-4")
 #: Suggestions that are not offered at all here: S-6 asks which page should own the topic, and choosing the
 #: page is what this screen does.
 NOT_OFFERED = ("S-6",)
+
+#: Fewer impressions than this over three months is not evidence that a page is found for a search. One action was built on 7.
+MIN_IMPRESSIONS = 30
+#: Where a part sits in the task. Copy is words changed in fields the page already has. Optional needs a layout change or touches
+#: another page. Findings describe what happened and ask for no change, so they are data and never a checklist.
+COPY, OPTIONAL, DATA = "copy", "optional", "data"
+SECTION_NAMES = {COPY: "Copy updates", OPTIONAL: "Optional, if design allows", DATA: "Data"}
+_SECTIONS = {
+    "IM-1": COPY, "A-1": COPY, "S-1": COPY, "P-1": COPY, "S-5": COPY, "MC-1": COPY, "T-1": COPY, "PC-1": COPY, "TI-1": COPY, "CUSTOM": COPY,
+    "S-2": OPTIONAL, "V-7": OPTIONAL, "FQ-1": OPTIONAL, "S-4": OPTIONAL, "V-4": OPTIONAL, "S-3": OPTIONAL, "S-6": OPTIONAL,
+    "T-S1": DATA, "T-S2": DATA,
+}
+
+
+def section_of(part_id: str) -> str:
+    """Copy, optional or data. A gap seen on the winning pages is a change to the page's structure, so it is optional; a rule's own
+    prescription, and the conversion work of a leads action, is the work itself and sits with the copy."""
+    if part_id in _SECTIONS:
+        return _SECTIONS[part_id]
+    return OPTIONAL if part_id.startswith("W-") else COPY
+
 
 PART_NAMES = {
     "A-1": "Answer the question at the top",
@@ -491,12 +513,14 @@ def _intent_match(search: str, intent: dict[str, Any], kind: dict[str, Any]) -> 
     steps = list(steps)
     styles = intent.get("content_styles") or {}
     types = intent.get("content_types") or {}
-    if intent.get("content_to_match"):
-        steps.append(f"What ranks for this search: {intent['content_to_match']}")
+    # What ranks, and the need read from it, describe the results page. As checklist lines they read as instructions ("directory-style
+    # lists of contractors" on a consulting page), so they are kept with the evidence.
     need = intent.get("consumer_need")
-    if need:
-        steps.append(f"Message ({need['name']}, {need['basis']}): {_NEED_LINE[need['need']]}.")
     evidence = list(intent["evidence"])
+    if intent.get("content_to_match"):
+        evidence.append(f"What ranks for this search: {intent['content_to_match']}")
+    if need:
+        evidence.append(f"Message ({need['name']}, {need['basis']}): {_NEED_LINE[need['need']]}.")
     if types:
         evidence.append("Ranking content types: " + ", ".join(f"{n} {t}" for t, n in types.items()) + ".")
     if styles:
@@ -574,14 +598,18 @@ def active_focus(db: Session, client: Client, month: str | None = None) -> str:
     return "visibility"
 
 
-def _duplicate(db: Session, client: Client, planned_month: str | None, keyword: str, page: str) -> str | None:
+def _duplicate(db: Session, client: Client, planned_month: str | None, keyword: str | list[str], page: str) -> str | None:
+    """The title of an active growth action already planned for this page and term. A task made before the term itself was stored
+    carries the watchlist keyword, so both are looked for."""
     if not planned_month:
         return None
     from app.models.engine_task import EngineTask
 
+    names = sorted({_key(k) for k in ([keyword] if isinstance(keyword, str) else keyword) if k})
+
     row = db.query(EngineTask.title).filter(
         EngineTask.client_id == client.id, EngineTask.month == planned_month, EngineTask.kind == "growth_action",
-        EngineTask.search == keyword, EngineTask.page_url == page, ~EngineTask.status.in_(INACTIVE_STATUSES),
+        EngineTask.search.in_(names), EngineTask.page_url == page, ~EngineTask.status.in_(INACTIVE_STATUSES),
     ).first()
     return row[0] if row else None
 
@@ -634,8 +662,18 @@ def build(
     search: str | None = None,
     winners_for=None,
     focus: str | None = None,
+    note: str | None = None,
+    exclude_terms: list[str] | None = None,
+    target: bool = False,
+    prompt: str | None = None,
 ) -> dict[str, Any]:
     """Diagnose one page for one term and bundle what applies into one growth action.
+
+    `note` is the strategist's direction for the action ("Target the Southeast, do not restrict to Florida"). It heads the task.
+    `exclude_terms` are words and phrases never to put forward, added to the client's own list. With `target`, `search` is a term
+    the strategist is aiming the page at: it is used even when the page does not show for it yet, and the action says so.
+    `prompt` is the question to work the page toward for this action, in place of the watchlist keyword's paired prompt. The AI
+    platforms were not asked it, so what they cited is still what was measured for the paired prompt.
 
     `search` is the term the person selected and `page` the page they selected. Both are used exactly as given:
     the results page read is that term's, the page worked on is that page. `keyword` is the watchlist keyword the
@@ -657,15 +695,30 @@ def build(
     copy held, gets an investigation and nothing else. The bundle then has to pass `action_context.validate`.
     """
     term = _key(search) if search and not _key(search).startswith("(") else None
+    note = " ".join((note or "").split()) or None
+    excluded = term_rules.clean_excluded([*(getattr(client, "excluded_terms", None) or []), *(exclude_terms or [])])
+    no_data = False
     if term:
         signals = signals_for(term) if signals_for else None
         topic = topic_pages(db, client, month, term, include=page, signals=signals, exact=True)
+        chosen = (next((p for p in topic["pages"] if p["url"] == page), None) if page else topic["pages"][0]) if topic["pages"] else None
+        if chosen is None and target and page:
+            # A term the strategist is aiming at. The page does not show for it yet, which is the point of the work.
+            no_data = True
+            titles = site_pages(db, client) or {}
+            kind_ = ac.classify_page(page, title=titles.get(page) or "")
+            fit_ = ac.compatibility(_reading(signals), kind_)
+            chosen = {
+                "url": page, "impressions": 0, "clicks": 0, "position": None, "searches": 0, "top_search": term, "title": titles.get(page) or "",
+                "title_says_topic": False, "title_read": True, "score": 0.0, "page_type": kind_["type"], "page_type_name": kind_["name"],
+                "fit": fit_["level"], "fit_why": fit_["why"],
+            }
+            topic["pages"] = [*topic["pages"], chosen]
         if not topic["pages"]:
-            return {"ok": False, "error": f"No page shows for “{term}” in Search Console over the last three months."}
-        chosen = next((p for p in topic["pages"] if p["url"] == page), None) if page else topic["pages"][0]
+            return {"ok": False, "error": f"No page shows for “{term}” in Search Console over the last three months. To aim a page at it anyway, set it as a target term."}
         if chosen is None:
-            return {"ok": False, "error": f"That page does not show for “{term}” in Search Console over the last three months."}
-        search, search_source = term, "the search you selected"
+            return {"ok": False, "error": f"That page does not show for “{term}” in Search Console over the last three months. To aim it at this term anyway, set it as a target term."}
+        search, search_source = term, ("a target term you set; the page does not show for it yet" if no_data else "a target term you set" if target else "the search you selected")
     else:
         topic = topic_pages(db, client, month, keyword, include=page, signals=None)
         if not topic["pages"]:
@@ -677,6 +730,8 @@ def build(
         signals = signals_for(search) if signals_for else None
     topic["label"] = _key(keyword)
     row = vc.lookup_pair(db, client, month, search, chosen["url"])
+    if row is None and no_data:
+        row = {"search": search, "page": chosen["url"], "impressions": 0, "clicks": 0, "position": 100.0, "band": None, "expected_extra_clicks": 0.0}
     if row is None:
         return {"ok": False, "error": "The page's numbers for this search could not be worked out."}
 
@@ -686,6 +741,8 @@ def build(
     if intent.get("search") and _key(intent["search"]) != _key(search):
         intent = serp_intent.not_read(f"The results page returned was for “{intent['search']}”, not “{search}”, so it was not used.")
     page_evidence = evidence_for(search, chosen["url"])
+    if isinstance(page_evidence, dict):
+        page_evidence["excluded_terms"] = excluded
     result = diagnose(search, chosen["url"], row, page_evidence)
     read = result["read"]
     facts = result.get("page_facts") or {}
@@ -694,19 +751,27 @@ def build(
         read = {**read, "evidence_source": "none", "outcome": read.get("outcome") or "other"}
     resolved_focus = focus if focus in FOCUS_ORDER_REASONS else active_focus(db, client, planned_month or month)
     style_notes = (getattr(client, "style_notes", None) or "").strip() or None
+    site_notes = (getattr(client, "site_notes", None) or "").strip() or None
+    #: The question the action works toward and where it came from. Filled once the page is read; an action stopped earlier has none.
+    asking: dict[str, str | None] = {"prompt": None, "source": None}
+    #: Things worth doing that are not work on this page: an article a comparison search needs, a change to pitch to the client.
+    ideas: list[dict[str, Any]] = list(result.get("ideas") or [])
     kind = ac.classify_page(chosen["url"], schema_types=facts.get("schema_types"), title=facts.get("title") or chosen["title"], h1=facts.get("h1"))
     fit = ac.compatibility(intent, kind)
     template = ac.template_of(chosen["url"], kind["type"], list(site) if site is not None else None)
     evidence = _evidence(read, intent, template)
-    duplicate = _duplicate(db, client, planned_month, topic["keyword"], chosen["url"])
+    duplicate = _duplicate(db, client, planned_month, [topic["keyword"], topic["label"], search], chosen["url"])
     prior_rejections = _prior_rejections(db, client, chosen["url"])
     checklist = checklist_for(kind["type"], facts, focus=resolved_focus) if not stopped else []
 
-    def finish(parts: list[dict[str, Any]], left_out: list[dict[str, str]], optional: list[dict[str, Any]], *, mismatch: bool, observations: list[dict[str, Any]], suggested: dict[str, Any] | None = None, held: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    def finish(parts: list[dict[str, Any]], left_out: list[dict[str, str]], optional: list[dict[str, Any]], *, mismatch: bool, observations: list[dict[str, Any]], suggested: dict[str, Any] | None = None, held: list[dict[str, Any]] | None = None, nothing: str | None = None) -> dict[str, Any]:
         held = held or []
         parts = order_by_focus(parts, resolved_focus)
+        # Copy first, then what needs design, then findings. Within each the focus order stands (the sort is stable).
+        parts.sort(key=lambda p: (COPY, OPTIONAL, DATA).index(section_of(p["id"])))
         for p in parts + optional + held:
             p.update(ac.scope_of(p["id"], template))
+            p["section"] = section_of(p["id"])
         for p in held:
             p["role"] = "held"
         # One primary action; the rest support it. What is offered but not selected stays optional.
@@ -721,7 +786,11 @@ def build(
             "benefits": list(dict.fromkeys(p["benefit"] for p in parts)),
             "checklist": checklist,
             "style_notes": style_notes,
+            "site_notes": site_notes,
             "focus": resolved_focus,
+            "note": note,
+            "excluded_terms": excluded,
+            "target": bool(target),
         }
         context["winners"] = winners
         base = {
@@ -729,13 +798,15 @@ def build(
             "row": row, "context": context, "checklist": checklist, "focus": resolved_focus, "focus_order_reason": FOCUS_ORDER_REASONS[resolved_focus],
             "prior_rejections": prior_rejections,
             "better_page": None if mismatch else _better_page(topic, chosen, fit), "suggested_page": suggested,
+            "note": note, "excluded_terms": excluded, "target": bool(target), "ideas": ideas,
+            "prompt": asking["prompt"], "prompt_source": asking["source"],
         }
         done = {"left_out": left_out, "optional": optional, "observations": observations, "opening": _opening_text(result), "held": held}
         if duplicate:
             return {**base, "ok": False, "error": gate["summary"], "left_out": left_out}
         if not parts:
             # A finding does not have to produce work. Nothing recommended is an answer, with its reason, and not an error.
-            reason = (
+            reason = nothing or (
                 f"{fit['why']} No change to this page is recommended for this search." if mismatch
                 else "Nothing was found on this page to change for this search."
             )
@@ -749,6 +820,21 @@ def build(
         received = ((read.get("received") or {}).get("status"))
         return finish([_investigation(chosen, topic, read, f"HTTP {received} was returned." if received else None)], [], [], mismatch=False, observations=result.get("observations") or [])
 
+    # A term nobody may use is not worked on, whoever picked it.
+    banned = term_rules.excluded_by(search, excluded)
+    if banned:
+        return finish([], [], [], mismatch=False, observations=result["observations"], nothing=f"“{search}” contains “{banned}”, which is excluded for this client. Choose another term for this page.")
+    # A comparison search on a page that sells one thing: an article answers it, this page does not.
+    if term_rules.is_listicle(search) and kind["type"] in (ac.PRODUCT, ac.SERVICE, ac.LOCATION, ac.LANDING):
+        ideas.insert(0, {"kind": "content", "term": search, "impressions": int(chosen["impressions"]), "position": chosen["position"],
+                         "why": f"“{search}” is a comparison search. It needs a round-up or guide that links to this page, not a change to a {kind['name'].lower()}."})
+        return finish([], [], [], mismatch=False, observations=result["observations"], nothing=f"“{search}” is a comparison search, and this is a {kind['name'].lower()}. It is listed as a content idea. Choose the term this page should be found for.")
+    # Too few impressions to say the page is found for this search at all. A target term is exempt: it is chosen, not observed.
+    if not target and not extra_suggestions and int(chosen["impressions"]) < MIN_IMPRESSIONS:
+        return finish([], [], [], mismatch=False, observations=result["observations"], nothing=(
+            f"This page had {int(chosen['impressions'])} impressions for “{search}” over three months, too few to show it is found for that search. "
+            "No change is recommended on that evidence. If this is the term the page should win, set it as a target term."))
+
     found: dict[str, dict[str, Any]] = {}
     for s in result["suggestions"]:
         found[s["id"]] = s
@@ -759,7 +845,10 @@ def build(
     left_out: list[dict[str, str]] = []
     skipped = {s["id"]: s["reason"] for s in result["skipped_suggestions"]}
     paired = llm_evidence.paired_keyword(db, client, search)
-    prompt = " ".join(paired.paired_ai_prompt.split()) if paired is not None else ""
+    paired_prompt = " ".join(paired.paired_ai_prompt.split()) if paired is not None else ""
+    own_prompt = " ".join((prompt or "").split())
+    prompt = own_prompt or paired_prompt
+    asking.update(prompt=prompt or None, source="set for this action" if own_prompt else "paired with the watchlist keyword" if prompt else None)
 
     read_intent = ac.is_read(intent)
     # This page is not the kind that ranks for the search. No work for the search is placed on it, and none is moved to
@@ -794,6 +883,10 @@ def build(
         target_label = "page whose type is not established" if kind["type"] == ac.OTHER else kind["name"].lower()
         for id_ in ("A-1", "P-1"):
             barred[id_] = f"Not added: the search is {intent['name'].lower()}, so an explanation at the top of a {target_label} does not serve it."
+    if kind["type"] in (ac.COMMERCIAL_PAGES | {ac.HOMEPAGE, ac.ABOUT}) and "A-1" not in barred:
+        # "Answer in the first two or three sentences" is how an article or a glossary entry opens. A service page leads with the service.
+        # A page whose type could not be told is left to the intent rules below.
+        barred["A-1"] = f"Not added: answering a question in the first sentences is for an article, guide or glossary entry, and this is a {kind['name'].lower()}."
     if read_intent and no_top_answer and "A-1" not in barred:
         barred["A-1"] = f"Not added: a {kind['name'].lower()} opens with what is for sale, and a question answered at the top displaces that. A brief clarification in the page's description is offered below instead."
     if claim_risk and "S-1" not in barred:
@@ -825,7 +918,7 @@ def build(
     # What the winners do that this page does not, only from pages that were read. A gap the comparison observed in
     # them becomes a part; one it only inferred is offered, not selected.
     inferred: list[dict[str, Any]] = []
-    asked = [] if "S-2" in barred else _questions_asked(signals, page_evidence, prompt)
+    asked = [] if "S-2" in barred else _questions_asked(signals, page_evidence, prompt, excluded)
     if winners_for and facts.get("outline"):
         winners = winners_for(search, intent, chosen["url"], kind["name"], facts["outline"], asked)
         for n, gap in enumerate((winners.get("comparison") or {}).get("gaps") or [], start=1):
@@ -843,7 +936,7 @@ def build(
             {
                 "id": "A-1", "name": PART_NAMES["A-1"], "core": True, "confirmed_by_rule": False,
                 "title": f"Answer “{prompt}” at the top of the page",
-                "why": "This is the question the topic's paired prompt asks the AI platforms. " + skipped.get("A-1", ""),
+                "why": ("This is the question set for this action. The AI platforms have not been asked it yet. " if own_prompt else "This is the question the topic's paired prompt asks the AI platforms. ") + skipped.get("A-1", ""),
                 "steps": [
                     f"The question: “{prompt}”.",
                     "Write a two to three sentence answer, in plain words a customer would use, directly under the main heading.",
@@ -938,9 +1031,18 @@ def build(
             reason = skipped.get("S-2", "No question to base an FAQ on.")
             left_out.append({"id": "S-2", "name": PART_NAMES["S-2"], "reason": reason})
 
+    before = {p["id"] for p in parts}
+    parts = _merge_overlaps(parts, left_out, kind["type"] in ac.INFORMATIONAL_PAGES and read_intent and intent.get("primary") == serp_intent.INFORMATIONAL)
+    merged = before - {p["id"] for p in parts}  # covered by another part, so not offered again as an extra
+    for p in parts:
+        if p["id"] == "S-2":
+            _faq_design(p, has_faq, kind)
+            if not has_faq and kind["type"] in ac.COMMERCIAL_PAGES:
+                ideas.append({"kind": "pitch", "term": search, "impressions": None, "position": None,
+                              "why": f"Questions people ask about “{search}” are not answered on this {kind['name'].lower()}, and it has no FAQ section. If the layout cannot change, a site FAQ page is something to propose to the client."})
     seen = {p["id"] for p in parts}
     # Suggestions the page read produced that are not in the action: offered to add, never repeated elsewhere.
-    optional = [_part(s["id"], s, core=False) for s in result["suggestions"] if s["id"] not in seen and s["id"] not in NOT_OFFERED and s["id"] not in barred]
+    optional = [_part(s["id"], s, core=False) for s in result["suggestions"] if s["id"] not in seen and s["id"] not in merged and s["id"] not in NOT_OFFERED and s["id"] not in barred]
     # The site's own FAQ page, when this page does not link to it: part of the FAQ work when there is some, offered otherwise.
     for id_ in NOT_BY_COUNT:
         if id_ in found:
@@ -970,18 +1072,63 @@ def build(
     return finish(parts, left_out, optional, mismatch=False, observations=result["observations"], held=held)
 
 
-def _questions_asked(signals: dict[str, Any] | None, page_evidence: dict[str, Any] | None, prompt: str) -> list[dict[str, Any]]:
+def _questions_asked(signals: dict[str, Any] | None, page_evidence: dict[str, Any] | None, prompt: str, excluded: list[str] | None = None) -> list[dict[str, Any]]:
     """The questions people ask about the term, each with where it was seen: the results page's "People also ask",
-    question-shaped searches this page shows for, and the watchlist keyword's paired AI prompt."""
+    question-shaped searches this page shows for, and the watchlist keyword's paired AI prompt.
+
+    A question-shaped search needs enough impressions to matter and has to be short enough to be a question: an exam question of
+    ninety words with 16 impressions was once offered as an FAQ entry. A question using an excluded term is never offered."""
     from app.services.target_signals import _is_question
 
-    asked = [{"question": q, "source": "people_also_ask", "detail": None} for q in (signals or {}).get("questions") or []]
+    ok = lambda text, n=None: term_rules.usable_question(text, n) and not term_rules.excluded_by(text, excluded)  # noqa: E731
+    asked = [{"question": q, "source": "people_also_ask", "detail": None} for q in (signals or {}).get("questions") or [] if ok(str(q))]
     for q in (page_evidence or {}).get("page_queries") or []:
-        if _is_question(q.get("query") or ""):
+        if _is_question(q.get("query") or "") and ok(q["query"], int(q.get("impressions") or 0)):
             asked.append({"question": q["query"], "source": "search_console", "detail": f"{int(q.get('impressions') or 0):,} impressions"})
-    if prompt:
+    if prompt and ok(prompt):
         asked.append({"question": prompt, "source": "prompt", "detail": None})
     return asked
+
+
+def _merge_overlaps(parts: list[dict[str, Any]], left_out: list[dict[str, str]], informational: bool) -> list[dict[str, Any]]:
+    """One part for each place on the page. Three parts that each rewrite the opening, and two that each rewrite the title, were
+    most of what made a task slow to read.
+
+    The opening: the part that matches the page to the searcher says how to open it, so a second rewrite of the opening is dropped.
+    On an article or glossary page that part already says to answer in the first sentences, so the paired question is dropped too.
+    The title: the searched phrasing is folded into the title and description rewrite, which is where it is used.
+    """
+    by_id = {p["id"]: p for p in parts}
+    drop: dict[str, str] = {}
+    if "IM-1" in by_id:
+        if "P-1" in by_id:
+            drop["P-1"] = "Covered by the first part, which already says how the page should open. One rewrite of the opening, not two."
+        if informational and "A-1" in by_id:
+            drop["A-1"] = "Covered by the first part, which already says to answer in the first sentences. One rewrite of the opening, not two."
+    elif "A-1" in by_id and "P-1" in by_id:
+        drop["P-1"] = "Covered by the answer at the top. One rewrite of the opening, not two."
+    meta = by_id.get("MC-1") or by_id.get("S-5") or by_id.get("T-1")
+    phrasing = by_id.get("S-1")
+    if meta and phrasing:
+        terms = [line for line in phrasing["steps"] if not line.startswith("Today the title reads")]
+        meta["steps"] = [*meta["steps"], "Searched phrasing to work in where it reads naturally:", *terms]
+        meta["evidence"] = [*meta["evidence"], *phrasing["evidence"]]
+        if phrasing.get("protect"):
+            meta["protect"] = phrasing["protect"]
+        drop["S-1"] = f"Folded into “{meta['name']}”: the phrasing is used in the title and description, so it is one piece of work."
+    for id_, reason in drop.items():
+        left_out.append({"id": id_, "name": by_id[id_]["name"], "reason": reason})
+    return [p for p in parts if p["id"] not in drop]
+
+
+def _faq_design(part: dict[str, Any], has_faq: bool, kind: dict[str, Any]) -> None:
+    """Say whether the FAQ work is a copy swap or needs the layout changed. A strategist should not have to open the page to find out."""
+    if has_faq:
+        part["design"] = "copy"
+        part["steps"] = ["Copy change only: the page already has an FAQ section, so these go into it.", *part["steps"]]
+    else:
+        part["design"] = "layout"
+        part["steps"] = [f"Needs a layout change: this {kind['name'].lower()} has no FAQ section. Agree where one can go before writing, or skip this.", *part["steps"]]
 
 
 def _questions_part(checked: dict[str, Any], has_faq: bool) -> dict[str, Any]:
@@ -1020,52 +1167,80 @@ def _opening_text(result: dict[str, Any]) -> str | None:
     return facts.get("h1")
 
 
+#: A part's evidence is cut to this many lines in the task. The rest stays on the engine's screen.
+EVIDENCE_LINES = 3
+
+
+def goal(bundle: dict[str, Any]) -> str:
+    """One or two sentences: what is being updated and why. The strategist's note leads when there is one."""
+    chosen, term = bundle["chosen"], bundle["search"]
+    ctx = bundle.get("context") or {}
+    lead = f"Strategist note: {bundle['note']}\n" if bundle.get("note") else ""
+    if not int(chosen.get("impressions") or 0):
+        basis = "It does not show for this term yet: this is a target set for the page, not a search it already gets."
+    else:
+        basis = f"It was shown {int(chosen['impressions']):,} times for it over three months, at an average position of {chosen['position']}."
+    kind = ((ctx.get("page_type") or {}).get("name") or "page").lower()
+    return f"{lead}Help this {kind} be found and chosen for “{term}”. {basis}"
+
+
 def draft(bundle: dict[str, Any], month: str) -> dict[str, Any]:
-    """The bundle as the task body: one title, the reasons, and every part's steps as a checklist."""
+    """The bundle as the task body: the goal, the copy updates, what is optional, and the data kept short at the foot.
+
+    The task used to carry every part's steps and every line of evidence, which took a strategist thirty to forty-five minutes to
+    read. Findings (which searches fell, whether rankings or demand moved) ask for no change, so they are data and not checklist.
+    """
     parts = bundle["parts"]
     chosen = bundle["chosen"]
     ctx = bundle.get("context") or {}
+    term = bundle["search"]
     path = bundle["page"].split("//", 1)[-1].split("/", 1)[-1]
     investigation = any(p["id"] == "TI-1" for p in parts)
+    work = [p for p in parts if p.get("section", section_of(p["id"])) != DATA]
+    findings = [p for p in parts if p.get("section", section_of(p["id"])) == DATA]
     steps: list[str] = []
-    for i, p in enumerate(parts, start=1):
-        steps.append(f"# {i}. {p['name']}")
+    for i, p in enumerate(work, start=1):
+        steps.append(f"# {i}. {heading(p)}")
         steps.extend(p["steps"])
-    evidence = [f"{chosen['impressions']:,} impressions for searches containing “{bundle['keyword']}”, best position {chosen['position']}"]
-    for p in parts:
-        evidence.extend(f"{p['name']}: {line}" for line in p["evidence"])
+    if int(chosen.get("impressions") or 0):
+        evidence = [f"{chosen['impressions']:,} impressions for “{term}” over three months, average position {chosen['position']}"]
+    else:
+        evidence = [f"No impressions for “{term}” yet: a target term"]
+    for p in findings:
+        evidence.append(f"Finding: {p['name']}. {p.get('why') or ''}".strip())
+        evidence.extend(f"  {line}" for line in p["steps"] if "”:" in line)
+    for p in work:
+        evidence.extend(f"{p['name']}: {line}" for line in p["evidence"][:EVIDENCE_LINES])
         # Where the change lands, when it is anything but an ordinary edit to this one page.
         if p.get("scope") and (p["scope"] != ac.PAGE_SPECIFIC or p.get("note", "").startswith(("Use this page's own", "Template constraint unverified"))):
             evidence.append(f"{p['name']}: {p['scope']}. {p['note']}")
     if ctx:
         evidence.append(serp_intent.describe(ctx["intent"]))
         evidence.append(f"Page type: {ctx['page_type']['name']}. Fit with the search: {ctx['fit']['level']}.")
-        need = ctx["intent"].get("consumer_need")
-        if need:
-            evidence.append(f"Consumer need ({need['basis']}): {need['name']}. {need['evidence']}")
         evidence.append(f"Crawl status: {ctx['evidence']['crawl_status_name']}. {ctx['evidence']['summary']}")
-        evidence.extend(f"Unverified: {line}" for line in ctx["evidence"]["unverified"])
-        if ctx.get("style_notes"):
-            evidence.append(f"Client tone & style notes: {ctx['style_notes']}")
-    names = ", ".join(p["name"].lower() for p in parts)
+        evidence.extend(f"Unverified: {line}" for line in ctx["evidence"]["unverified"][:EVIDENCE_LINES])
+        if ctx.get("excluded_terms"):
+            evidence.append("Excluded terms, not to be used: " + ", ".join(ctx["excluded_terms"]))
+        if ctx.get("site_notes"):
+            evidence.append(f"Site notes: {ctx['site_notes'][:400]}")
+        # The client's tone and style notes are applied by the drafting tools. Pasted here they were sixty lines nobody read.
     if investigation:
         title = f"Investigate crawler access: /{path}"
         why = f"Our reader could not fetch this page, so nothing on it was judged. {parts[0]['why']}"
         done_when = "It is known whether the block affects search engines, and our reader can fetch the page or the reason it cannot is recorded."
         metric = "Whether the page is read on the next site crawl, and what Search Console's URL Inspection reports for it"
     else:
-        title = f"Growth action: /{path} for “{bundle['keyword']}”"
-        why = (
-            f"This page gets the most impressions for “{bundle['keyword']}” ({chosen['impressions']:,} over three months). "
-            f"The work is {len(parts)} part{'s' if len(parts) != 1 else ''}, done together on this one page: {names}."
-        )
-        done_when = "Every part above is live on the page."
-        metric = f"Clicks and impressions for searches containing “{bundle['keyword']}” in Search Console, and whether the AI platforms cite the page in next month's LLM visibility run"
+        title = f"Growth action: /{path} for “{term}”"
+        why = goal(bundle)
+        optional = any(p.get("section") == OPTIONAL for p in work)
+        done_when = "The copy updates are live on the page." + (" Each optional item is done or deliberately skipped." if optional else "")
+        metric = f"Clicks, impressions and position for “{term}” in Search Console, and whether the AI platforms cite the page in next month's LLM visibility run"
     return {
         "month": month,
         "kind": "growth_action",
         "rule_id": "GA",
-        "search": bundle["keyword"],
+        # The term the action was built on. Storing the watchlist keyword here labelled a task "mnpi" that was judged for "mnpi meaning".
+        "search": term,
         "page": bundle["page"],
         "title": title,
         "why": why,
@@ -1074,3 +1249,9 @@ def draft(bundle: dict[str, Any], month: str) -> dict[str, Any]:
         "metric": metric,
         "evidence": evidence,
     }
+
+
+def heading(part: dict[str, Any]) -> str:
+    """A part's name as its checklist heading. An optional part says so, so nobody treats it as owed."""
+    name = part["name"]
+    return f"Optional: {name}" if part.get("section", section_of(part["id"])) == OPTIONAL and not name.lower().startswith("optional") else name

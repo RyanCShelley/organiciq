@@ -180,6 +180,8 @@ export async function buildGrowthActionAction(
   candidatePage: string,
   search: string | null = null,
   month?: string | null,
+  /** The strategist's direction, terms never to put forward, and whether `search` is a target the page does not show for yet. */
+  options: { note?: string | null; excludeTerms?: string[]; target?: boolean; prompt?: string | null } = {},
 ): Promise<GrowthActionBundle> {
   try {
     return await apiFetch<GrowthActionBundle>("/v2/engine/growth-action", {
@@ -192,6 +194,10 @@ export async function buildGrowthActionAction(
         candidate_page: candidatePage,
         search,
         ...(month ? { month } : {}),
+        ...(options.note ? { note: options.note } : {}),
+        ...(options.excludeTerms?.length ? { exclude_terms: options.excludeTerms } : {}),
+        ...(options.target ? { target: true } : {}),
+        ...(options.prompt ? { prompt: options.prompt } : {}),
       },
     });
   } catch (error) {
