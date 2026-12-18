@@ -42,7 +42,8 @@ def test_phrasing_the_page_ranks_for_but_does_not_say_is_surfaced_without_invent
     text = " ".join(s1["steps"])
     assert "“natural spf 15 mineral sunscreen”: 60 impressions at position 4.0" in text
     assert "Today the title reads “SPF 15 Mineral Sunscreen”" in text
-    assert "does not carry" in text  # the slug has no "natural"
+    assert "does not carry" not in text and "address" not in text.lower() and "url" not in text.lower(), "no advice to change a live address"
+    assert "Leave a brand line or slogan as it is" in text
 
 
 def test_phrasing_already_in_the_title_is_not_suggested():

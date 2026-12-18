@@ -362,17 +362,25 @@ function buildWorkbenchDraft(
   approvedMap: Record<string, boolean>,
   stepTexts: Record<string, string>,
 ): TaskDraft {
+  // A finding (which searches fell, whether rankings moved) asks for no change, so it goes with the data and not in the checklist.
+  // The work is listed copy first, then what needs design, and an optional part says so in its heading.
+  const sectionOf = (p: GrowthPart) => p.section ?? "copy";
+  const findings = chosenParts.filter((p) => sectionOf(p) === "data");
+  const work = [
+    ...chosenParts.filter((p) => sectionOf(p) === "copy"),
+    ...chosenParts.filter((p) => sectionOf(p) === "optional"),
+  ];
+  const headingOf = (p: GrowthPart) =>
+    sectionOf(p) === "optional" && !/^optional\b/i.test(p.name) ? `Optional: ${p.name}` : p.name;
+  const linesOf = (p: GrowthPart & { uid?: string }) =>
+    (stepTexts[partStateKey(selectionKey, p)] ?? p.steps.join("\n"))
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
   const steps: string[] = [];
-  chosenParts.forEach((p, i) => {
-    const sk = partStateKey(selectionKey, p);
-    const raw = stepTexts[sk] ?? p.steps.join("\n");
-    steps.push(`# ${i + 1}. ${p.name}`);
-    steps.push(
-      ...raw
-        .split("\n")
-        .map((l) => l.trim())
-        .filter(Boolean),
-    );
+  work.forEach((p, i) => {
+    steps.push(`# ${i + 1}. ${headingOf(p)}`);
+    steps.push(...linesOf(p));
   });
 
   const baseDraft: TaskDraft = bundle.draft ?? {
@@ -392,28 +400,108 @@ function buildWorkbenchDraft(
   const droppedPrefixes = allSelectable
     .filter((p) => !approvedMap[partStateKey(selectionKey, p)])
     .map((p) => `${p.name}: `);
-  const addedEvidence = chosenParts
+  const addedEvidence = work
     .filter((p) => !bundle.parts.some((b) => b.id === p.id))
-    .flatMap((p) => p.evidence.map((e) => `${p.name}: ${e}`));
+    .flatMap((p) => p.evidence.slice(0, 3).map((e) => `${p.name}: ${e}`));
+  const addedFindings = findings
+    .filter((p) => !bundle.parts.some((b) => b.id === p.id))
+    .flatMap((p) => [`Finding: ${p.name}. ${p.why}`.trim(), ...linesOf(p).filter((l) => l.includes("”:")).map((l) => `  ${l}`)]);
   const evidence = [
     ...baseDraft.evidence.filter((e) => !droppedPrefixes.some((d) => e.startsWith(d))),
+    ...addedFindings,
     ...addedEvidence,
   ].filter(Boolean);
 
   const isInvestigation = bundle.parts.some((p) => p.id === "TI-1");
   return {
     ...baseDraft,
-    why: isInvestigation
-      ? baseDraft.why
-      : `This page gets the most impressions for “${bundle.keyword}” (${bundle.chosen.impressions.toLocaleString()} over three months). The work is ${chosenParts.length} part${chosenParts.length === 1 ? "" : "s"}, done together on this one page: ${chosenParts.map((p) => p.name.toLowerCase()).join(", ")}.`,
+    // The goal is written by the engine: what is being updated and why, led by the strategist's note. The list of parts is the checklist's job.
+    why:
+      isInvestigation || baseDraft.why
+        ? baseDraft.why
+        : `Help this page be found and chosen for “${bundle.search || bundle.keyword}”.`,
     steps,
     evidence,
-    parts: chosenParts.map((p) => ({
+    parts: work.map((p) => ({
       id: p.custom ? "CUSTOM" : p.id,
       name: p.name,
       ...(p.custom ? { custom: true } : {}),
     })),
   };
+}
+
+/** What a strategist sets before the engine reads the page: the term to aim at, the angle, what never to suggest, and the question to work toward. */
+type Direction = { term: string; note: string; exclude: string; prompt: string };
+const NO_DIRECTION: Direction = { term: "", note: "", exclude: "", prompt: "" };
+
+function hasDirection(d: Direction | undefined): boolean {
+  return !!d && [d.term, d.note, d.exclude, d.prompt].some((v) => v.trim());
+}
+
+function DirectionForm({
+  value,
+  onChange,
+  onApply,
+  applyLabel,
+  busy,
+  used,
+}: {
+  value: Direction;
+  onChange: (next: Direction) => void;
+  /** Absent where another button on the screen already runs the diagnosis. */
+  onApply?: () => void;
+  applyLabel?: string;
+  busy?: boolean;
+  /** What the action shown was built with, so it is plain whether the fields have been applied. */
+  used?: { term: string; prompt: string | null; promptSource: string | null };
+}) {
+  const field =
+    "w-full rounded-[10px] border border-[#e3e6e8] bg-white px-3 py-2 text-[13px] text-[#171a22] placeholder:text-[#7a838c] focus:border-[#00a99d] focus:outline-none";
+  const label = "mb-1 block text-xs font-semibold text-[#4a5560]";
+  const set = (k: keyof Direction) => (e: { target: { value: string } }) => onChange({ ...value, [k]: e.target.value });
+  return (
+    <details className="rounded-xl border border-[#ececec] bg-white p-4" open={hasDirection(value) || undefined}>
+      <summary className="cursor-pointer text-[11px] font-bold uppercase tracking-[0.12em] text-[#7a838c]">
+        Focus term and direction
+      </summary>
+      <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <label>
+          <span className={label}>Focus term</span>
+          <input type="text" value={value.term} onChange={set("term")} maxLength={400} className={field}
+            placeholder="Leave blank to use the search the engine picked" />
+          <span className="mt-1 block text-[11px] text-[#7a838c]">Any term, even one this page does not show for yet.</span>
+        </label>
+        <label>
+          <span className={label}>Never suggest</span>
+          <input type="text" value={value.exclude} onChange={set("exclude")} className={field} placeholder="Words or phrases, separated by commas" />
+          <span className="mt-1 block text-[11px] text-[#7a838c]">For this action only.</span>
+        </label>
+        <label className="sm:col-span-2">
+          <span className={label}>Direction</span>
+          <textarea value={value.note} onChange={set("note")} rows={2} maxLength={600} className={field}
+            placeholder="For example: Target the Southeast, do not restrict to Florida" />
+          <span className="mt-1 block text-[11px] text-[#7a838c]">Heads the task, and narrows the gaps and questions the engine proposes.</span>
+        </label>
+        <label className="sm:col-span-2">
+          <span className={label}>Question to work toward</span>
+          <input type="text" value={value.prompt} onChange={set("prompt")} maxLength={400} className={field}
+            placeholder="Leave blank to use the prompt paired with the watchlist keyword" />
+        </label>
+      </div>
+      {used ? (
+        <p className="mt-3 text-xs text-[#4a5560]">
+          This action was built for “{used.term}”
+          {used.prompt ? <>, working toward “{used.prompt}” ({used.promptSource})</> : null}.
+        </p>
+      ) : null}
+      {onApply ? (
+        <button type="button" onClick={onApply} disabled={busy}
+          className="mt-3 cursor-pointer rounded-full bg-[#223540] px-4 py-1.5 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-45">
+          {busy ? "Reading…" : (applyLabel ?? "Diagnose again")}
+        </button>
+      ) : null}
+    </details>
+  );
 }
 
 function LockIcon() {
@@ -521,6 +609,7 @@ export function EngineWorkbench({
   const [stepTexts, setStepTexts] = useState<Record<string, string>>({});
   // A page diagnosis: the search the person chose for the action, by item. Unset means the engine's own pick.
   const [termByKey, setTermByKey] = useState<Record<string, string>>({});
+  const [directionByKey, setDirectionByKey] = useState<Record<string, Direction>>({});
   const [allTermsShown, setAllTermsShown] = useState<Record<string, boolean>>({});
   const [customByKey, setCustomByKey] = useState<Record<string, CustomPart[]>>({});
   const [addingCustom, setAddingCustom] = useState(false);
@@ -752,13 +841,23 @@ export function EngineWorkbench({
         setDiags((d) => ({ ...d, [key]: { loading: false, bundle: null, fallback: null, error: why } }));
         return;
       }
+      const dir = directionByKey[key] ?? NO_DIRECTION;
+      const ownTerm = dir.term.trim();
       const built = await buildGrowthActionAction(
         clientId,
         topic.value.keyword,
         item.page,
         activeFocus,
         item.page,
-        topic.value.search ?? item.search,
+        // A term the strategist typed is a target: it is used even when the page does not show for it yet.
+        ownTerm || (topic.value.search ?? item.search),
+        null,
+        {
+          note: dir.note.trim() || null,
+          excludeTerms: dir.exclude.split(",").map((t) => t.trim()).filter(Boolean),
+          target: !!ownTerm,
+          prompt: dir.prompt.trim() || null,
+        },
       );
       setDiags((d) => ({ ...d, [key]: { loading: false, bundle: built, fallback: null, error: built.ok ? null : built.error } }));
       if (built.ok) {
@@ -1444,6 +1543,15 @@ export function EngineWorkbench({
                   </button>
                 </div>
               ) : null}
+
+              <DirectionForm
+                value={directionByKey[selKey] ?? NO_DIRECTION}
+                onChange={(next) => setDirectionByKey((m) => ({ ...m, [selKey]: next }))}
+                onApply={() => diagnose(c)}
+                applyLabel="Diagnose again with this"
+                busy={diag?.loading}
+                used={{ term: b.search, prompt: b.prompt ?? null, promptSource: b.prompt_source ?? null }}
+              />
 
               {v.level === "none" ? (
                 <p className="rounded-xl border border-[#ececec] bg-white px-4 py-3 text-[13px] text-[#4a5560]">
@@ -2316,6 +2424,13 @@ export function EngineWorkbench({
                 </div>
 
                 <StyleNotesBanner styleNotes={styleNotes} clientSlug={clientSlug} compact />
+
+                {activeFocus === "visibility" ? (
+                  <DirectionForm
+                    value={directionByKey[current.key] ?? NO_DIRECTION}
+                    onChange={(next) => setDirectionByKey((m) => ({ ...m, [current.key]: next }))}
+                  />
+                ) : null}
 
                 {diag?.error ? (
                   <p role="alert" className="rounded-xl border px-4 py-3 text-[13px]" style={toneStyle("miss")}>

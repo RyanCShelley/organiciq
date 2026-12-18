@@ -29,7 +29,7 @@ def test_rejection_reasons_and_task_reject_lifecycle(client, db, client_a, admin
     res = client.get("/v2/engine/rejection-reasons", headers=h)
     assert res.status_code == 200
     reasons = res.json()["reasons"]
-    assert len(reasons) == 8
+    assert len(reasons) == 10
     assert {r["key"] for r in reasons} == set(ac.REJECTION_REASONS)
 
     bad = client.post(
@@ -204,7 +204,7 @@ def test_focus_driven_ordering_for_leads_traffic_and_visibility(db, client_a):
         signals_for=lambda s: {"reading": reading("transactional")},
     )
     assert leads_out["focus"] == "leads"
-    assert [p["id"] for p in leads_out["parts"]] == ["F-1", "L-S2", "MC-1", "IM-1", "S-1"]
+    assert [p["id"] for p in leads_out["parts"]] == ["F-1", "L-S2", "MC-1", "IM-1"]  # the searched phrasing is folded into the description work
 
     traffic_out = ga.build(
         db,
@@ -219,7 +219,7 @@ def test_focus_driven_ordering_for_leads_traffic_and_visibility(db, client_a):
         signals_for=lambda s: {"reading": reading("transactional")},
     )
     assert traffic_out["focus"] == "traffic"
-    assert [p["id"] for p in traffic_out["parts"]] == ["MC-1", "IM-1", "S-1", "L-S2", "F-1"]
+    assert [p["id"] for p in traffic_out["parts"]] == ["MC-1", "IM-1", "L-S2", "F-1"]
 
 
 def test_faq_paa_fallback_and_mc1_and_tool_mapping(db, client_a):

@@ -251,6 +251,10 @@ def detect_page_type(
         # Only the site's own business is marked up (no Service, Course or Product on the page): the address says more than a business node repeated everywhere.
         if not (set(schema_types) & (_OFFERING_SCHEMAS | _PRODUCT_SCHEMAS)):
             return url_guess
+    if schema_guess == "category" and url_guess in ("service", "productized_service"):
+        # A site builder marks a page that lists cards as a CollectionPage. Under /capabilities/ or /services/ that is a service page
+        # with a list on it, and reading it as a collection had it told to "state local stock, pickup, or delivery coverage".
+        return url_guess
     if schema_guess is not None:
         return schema_guess
 

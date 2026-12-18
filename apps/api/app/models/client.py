@@ -157,6 +157,12 @@ class Client(Base):
     baseline_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     #: Client voice, tone, and editorial style guidelines injected into AI drafts and recommendations.
     style_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: Words and phrases the Decision engine never puts forward for this client as a term, a title target or an FAQ question
+    #: ("natural" for a brand that is not 100% natural, "florida" for one widening beyond it).
+    excluded_terms: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    #: What a strategist has to know about this site before changing it: where an FAQ can go, the brand lines not to touch,
+    #: who makes updates and how hard they are. Shown in the data at the foot of a growth action.
+    site_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Frozen growth projection (3/6/9/12-month checkpoints) plus the inputs and
     # the date it was generated, so a stale set reads as stale.
     baseline_projection_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)

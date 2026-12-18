@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   addWatchlistKeywordAction,
@@ -111,7 +111,18 @@ function WeeklyOverviewChart({
   const [selectedUpdateId, setSelectedUpdateId] = useState<string | null>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
-  const W = 720;
+  // Drawn at the card's real width, so lines, labels and icons keep their size on a wide screen.
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [W, setW] = useState(720);
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const measure = () => setW(Math.max(320, Math.round(el.clientWidth)));
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const H = 220;
   const PAD_L = 36;
   const PAD_R = 12;
@@ -272,9 +283,10 @@ function WeeklyOverviewChart({
         </div>
       </div>
 
-      <div className="relative">
+      <div ref={wrapRef} className="relative">
         <svg
           width="100%"
+          height={H}
           viewBox={`0 0 ${W} ${H}`}
           className="block overflow-visible"
           onMouseLeave={() => setHoverIdx(null)}
@@ -327,14 +339,14 @@ function WeeklyOverviewChart({
         {gridTicks.map((g, idx) => (
           <g key={idx}>
             <line x1={PAD_L} x2={W - PAD_R} y1={g.y} y2={g.y} stroke="#eef0f1" />
-            <text x={PAD_L - 8} y={g.ty} fontSize="10" textAnchor="end" fill="#909a9f">
+            <text x={PAD_L - 8} y={g.ty} fontSize="11" textAnchor="end" fill="#909a9f">
               {g.label}
             </text>
           </g>
         ))}
 
-        {bPath ? <path d={bPath} fill="none" stroke="#223540" strokeWidth="2" strokeDasharray="5 4" /> : null}
-        {gPath ? <path d={gPath} fill="none" stroke="#00a99d" strokeWidth="2.5" strokeLinejoin="round" /> : null}
+        {bPath ? <path d={bPath} fill="none" stroke="#223540" strokeWidth="1.75" strokeDasharray="5 4" /> : null}
+        {gPath ? <path d={gPath} fill="none" stroke="#00a99d" strokeWidth="2" strokeLinejoin="round" /> : null}
 
         {updateBands.map((b) => {
           const isSelected = selectedUpdateId === b.id;
@@ -387,7 +399,7 @@ function WeeklyOverviewChart({
         })}
 
         {xLabels.map(({ w, i }) => (
-          <text key={w} x={xAt(i)} y={H - 8} fontSize="10" textAnchor="middle" fill="#909a9f">
+          <text key={w} x={xAt(i)} y={H - 8} fontSize="11" textAnchor="middle" fill="#909a9f">
             {shortDate(w)}
           </text>
         ))}

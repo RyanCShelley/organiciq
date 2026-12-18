@@ -604,6 +604,48 @@ def check_live(
     return {"task": _out(task), "check": {**result, "teamwork": tw}}
 
 
+def _growth_checklist(task: EngineTask) -> str:
+    """A growth action's checklist: what to change in the copy, then what is optional, each named once before its steps.
+
+    Parts are headed by "#" lines and the steps under a heading are its checklist. Which group a part belongs to comes from its id,
+    so a task made before groups existed still reads in the same order it always did.
+    """
+    from app.services.growth_action import COPY, OPTIONAL, SECTION_NAMES, section_of
+
+    parts = list(task.parts or [])
+    blocks: list[tuple[str, str, list[str]]] = []  # (group, heading, steps)
+    for step in task.steps or []:
+        found = re.match(r"^#(?!#)\s*(.+)$", step.strip())
+        if found:
+            part = parts[len(blocks)] if len(blocks) < len(parts) else {}
+            name = found.group(1).strip()
+            group = OPTIONAL if re.match(r"^(\d+\.\s*)?optional\b", name, re.I) else section_of(str(part.get("id") or "")) if part.get("id") else COPY
+            blocks.append((COPY if group not in (COPY, OPTIONAL) else group, name, []))
+        elif blocks:
+            blocks[-1][2].append(step)
+        else:
+            blocks.append((COPY, "", [step]))
+    # Conversion work (a shorter form, a clearer path to the enquiry page) is more than copy, so the group is not called copy then.
+    beyond_copy = any(str(p.get("id") or "").startswith(("L-", "F-", "TI-")) for p in parts)
+    labels = {**SECTION_NAMES, COPY: "Page updates" if beyond_copy else SECTION_NAMES[COPY]}
+    text = ""
+    summary = []
+    for group in (COPY, OPTIONAL):
+        names = [re.sub(r"^(\d+\.\s*)?(optional:\s*)?", "", name, flags=re.I) for g, name, _ in blocks if g == group and name]
+        if names:
+            summary.append(f"{labels[group]}: {'; '.join(n[:1].lower() + n[1:] for n in names)}.")
+    if summary:
+        text += "\n\nIn short\n" + "\n".join(summary)
+    for group in (COPY, OPTIONAL):
+        mine = [(name, steps) for g, name, steps in blocks if g == group]
+        if not mine:
+            continue
+        text += f"\n\n{labels[group].upper()}"
+        for name, steps in mine:
+            text += (f"\n{name}" if name else "") + "".join(f"\n  [ ] {line}" for line in steps)
+    return text
+
+
 def _description(task: EngineTask, client: Client) -> tuple[str, str]:
     name, text = teamwork.task_body(
         title=task.title,
@@ -614,19 +656,15 @@ def _description(task: EngineTask, client: Client) -> tuple[str, str]:
         check_on=None,
         effort_min=task.effort_min,
         record_url=f"{get_settings().web_v2_app_url.rstrip('/')}/{client.slug}/engine",
+        why_label="Goal" if task.kind == "growth_action" else "Why this page",
     )
     if task.steps and task.kind == "growth_action":
-        # Parts are headed by "#" lines; the steps under a heading are its checklist.
-        lines = []
-        for step in task.steps:
-            stripped = step.strip()
-            heading = re.match(r"^#(?!#)\s*(.+)$", stripped)
-            lines.append(f"\n{heading.group(1).strip()}" if heading else f"  [ ] {step}")
-        text += "\n\nChecklist" + "\n".join(lines)
+        text += _growth_checklist(task)
     elif task.steps:
         text += "\n\nChecklist\n" + "\n".join(f"{i + 1}. {step}" for i, step in enumerate(task.steps))
     if task.evidence:
-        text += "\n\nEvidence and limitations\n" + "\n".join(task.evidence)
+        # Nothing here is work. It is what the recommendation rests on, for whoever wants to check it.
+        text += ("\n\nData (reference only)\n" if task.kind == "growth_action" else "\n\nEvidence and limitations\n") + "\n".join(task.evidence)
     origin = (
         "Recommended by the Decision engine from a check of the page and its data."
         if task.kind == "prescription"

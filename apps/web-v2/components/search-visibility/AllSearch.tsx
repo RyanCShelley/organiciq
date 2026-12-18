@@ -39,18 +39,23 @@ function Tile({ label, note, field, data, hasGsc, hasBing }: { label: string; no
     { engine: "bing" as const, name: "Bing", on: hasBing, pair: data.bing },
   ];
   return (
-    <div className="flex flex-col gap-2.5 rounded-xl border border-[#ececec] bg-white px-[18px] py-4">
-      <div className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#7a838c]">{label}</div>
-      <div className="space-y-1.5">
+    <div className="flex flex-col gap-1.5 rounded-xl border border-[#ececec] bg-white px-4 py-3">
+      <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.12em] text-[#7a838c]">
+        {label}
+        <span tabIndex={0} role="img" aria-label={note} title={note} className="inline-flex h-3.5 w-3.5 cursor-help items-center justify-center rounded-full border border-[#c5cdd2] text-[9px] font-bold normal-case tracking-normal text-[#7a838c]">
+          i
+        </span>
+      </div>
+      <div className="space-y-0.5">
         {rows.map((r) => {
           const delta = r.on ? change(r.pair.now[field], r.pair.before[field], { pct }) : { text: "", color: GREY };
           return (
-            <div key={r.engine} className="grid grid-cols-[64px_minmax(0,1fr)_auto] items-baseline gap-2">
-              <span className="inline-flex items-center gap-1.5 self-center text-xs font-semibold text-[#4a5560]">
+            <div key={r.engine} className="flex items-baseline gap-2">
+              <span className="inline-flex w-16 flex-none items-center gap-1.5 self-center text-xs font-semibold text-[#4a5560]">
                 <Logo engine={r.engine} />
                 {r.name}
               </span>
-              <span className="font-[var(--font-heading)] text-[24px] font-bold leading-none text-[#0a0c0f] tabular-nums">
+              <span className="font-[var(--font-heading)] text-[20px] font-bold leading-tight text-[#0a0c0f] tabular-nums">
                 {r.on ? num(r.pair.now[field]) : "—"}
               </span>
               <span className="text-xs font-semibold tabular-nums" style={{ color: delta.color }}>
@@ -60,7 +65,6 @@ function Tile({ label, note, field, data, hasGsc, hasBing }: { label: string; no
           );
         })}
       </div>
-      <div className="text-xs text-[#7a838c]">{note}</div>
     </div>
   );
 }
@@ -254,15 +258,13 @@ export function AllSearch({
   const share = (part: number, whole: number) => (whole > 0 ? ` (${((part / whole) * 100).toFixed(part / whole < 0.1 ? 1 : 0)}%)` : "");
 
   return (
-    <div className="space-y-4">
-      <div>
-        <h2 className="font-[var(--font-heading)] text-lg font-bold text-[#0a0c0f]">All search</h2>
-        <p className="text-[13px] text-[#4a5560]">
-          Every search the site showed for, watched or not. Changes are against the period before.
-        </p>
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-baseline gap-x-2.5">
+        <h2 className="font-[var(--font-heading)] text-base font-bold text-[#0a0c0f]">All search</h2>
+        <p className="text-xs text-[#7a838c]">Watched or not, against the period before</p>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Tile label="Clicks" note="Visits from search results" field="clicks" data={all} hasGsc={hasGsc} hasBing={hasBing} />
         <Tile label="Impressions" note="Times the site was shown" field="impressions" data={all} hasGsc={hasGsc} hasBing={hasBing} />
         <Tile label="Terms showing" note="Different searches with impressions" field="terms" data={all} hasGsc={hasGsc} hasBing={hasBing} />

@@ -21,6 +21,29 @@ FAQ_TITLE_RE = re.compile(
     re.I,
 )
 _HELP_CENTER_RE = re.compile(r"(^|[/\-_])(help[-_]center|support[-_]center)([/\-_.]|$)", re.I)
+_HUB_RE = re.compile(r"^(support|help|questions|customer[-_](service|support|care))$", re.I)
+#: Listings and dated pages. One of these is never "the site's FAQ page", whatever its address or markup says.
+_LISTING_RE = re.compile(r"(^|/)(category|categories|tag|tags|author|archive|archives|page/\d+|\d{4}/\d{2})(/|$)", re.I)
+
+
+def is_faq_page(url: str, title: str | None, has_faq_markup: bool) -> bool:
+    """Whether a page is the site's FAQ page, and not just a page that carries questions.
+
+    FAQ markup alone used to be enough. Any article or product page with a few marked-up questions then qualified, and the shortest
+    address won: a news article on one site and a product page called "Archive" on another were both named as "the site's FAQ page".
+    Now the page has to say it is an FAQ, in its address or in its title.
+    """
+    path = urlsplit(url).path or "/"
+    if _LISTING_RE.search(path.strip("/")):
+        return False
+    last = path.rstrip("/").rsplit("/", 1)[-1]
+    titled = bool(FAQ_TITLE_RE.search(title or ""))
+    if FAQ_PAGE_RE.search(last):
+        return True
+    if _HELP_CENTER_RE.search(path) and titled:
+        return True
+    # A support or help page that carries marked-up questions is the site's FAQ under another name.
+    return has_faq_markup and (titled or bool(_HUB_RE.search(last)))
 
 
 def faq_schema_urls(db: Session, client: Client) -> set[str]:
@@ -55,11 +78,7 @@ def find_faq_page(
         u_norm = normalize_url(u) or u
         if u_norm == page_norm:
             continue
-        path = urlsplit(u).path or "/"
-        path_match = bool(FAQ_PAGE_RE.search(path))
-        help_title_match = bool(_HELP_CENTER_RE.search(path) and FAQ_TITLE_RE.search(title or ""))
-        has_schema = u in faq_schemas or u_norm in schema_norm
-        if path_match or help_title_match or has_schema:
+        if is_faq_page(u, title, u in faq_schemas or u_norm in schema_norm):
             candidates.append(u)
     if not candidates:
         return None

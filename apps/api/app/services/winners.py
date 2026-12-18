@@ -180,13 +180,16 @@ WINNING IN THE AI PLATFORMS (pages the platforms cited for the prompt "{prompt}"
 
 QUESTIONS PEOPLE ASK ABOUT THIS TERM (each with where it was seen):
 {questions}
-
+{direction}
 Say:
 1. Whether the client's page is the right page to win this term, judged against these winners.
 2. Up to {max_gaps} gaps: things most of the winners do, relevant to what the searcher wants, that the client's page does not.
    Consider both a person (does it help them do what they came to do?) and a machine reading it (can the page's main content, names, attributes, prices and relationships be found, extracted and understood, section by section?).
    Skip anything the client's page already does. Skip differences that do not serve this searcher. Keep each change specific to this type of page.
    Do not report a missing FAQ or missing questions as a gap: questions are handled in 3.
+   Do not propose adding, removing or changing links: links are handled by another tool.
+   Do not propose changing the page's address, and do not propose removing or rewording a heading that reads as the brand's own line or slogan.
+   Do not propose a change that copies a format this type of page is not (a list of competitors on a page that sells one thing).
 3. Which of the numbered questions above the client's page does NOT answer, up to {max_questions}.
    A question is answered if the page's FAQ, a heading or the text under a heading answers it, however it is worded there.
    Leave out a question that is not about this term, that this type of page should not answer, or that repeats one you already listed.
@@ -235,9 +238,23 @@ def _candidates(questions: list[dict[str, Any]] | None, pages: list[dict[str, An
     return found[:MAX_CANDIDATES]
 
 
+def _direction(note: str | None) -> str:
+    """The strategist's direction as a block of the prompt. It narrows what is proposed; it is never a source of facts about a page."""
+    note = " ".join((note or "").split())
+    if not note:
+        return ""
+    return (
+        "\nTHE STRATEGIST'S DIRECTION FOR THIS PAGE (it decides what is in scope; it is not evidence about any page):\n"
+        f"{note[:600]}\n"
+        "Leave out any gap or question that goes against this direction, even when the winners do it. Prefer the gaps and questions that serve it. "
+        "Do not invent a gap to satisfy it: every gap still has to be something the winners' outlines show.\n"
+    )
+
+
 def compare(
     *, search: str, intent: dict[str, Any], page_url: str, page_type: str, own: dict[str, Any], search_pages: list[dict[str, Any]],
     llm_pages: list[dict[str, Any]], llm: dict[str, Any], ask: Callable[[str], str] | None = None, questions: list[dict[str, Any]] | None = None,
+    direction: str | None = None,
 ) -> dict[str, Any]:
     """`{ok, best_page, gaps, questions}`. A gap is kept only if it names winners it was shown and gives its evidence.
 
@@ -266,7 +283,7 @@ def compare(
         search=search, goal=intent.get("searcher_goal") or "not read", intent=intent.get("name") or "not read", page_type=page_type, page=page_url,
         own=_show({"url": page_url, **own}), search_winners="\n".join(_show(p) for p in read_search) or "(none could be read)",
         prompt=llm.get("prompt") or "none", llm_winners="\n".join(_show(p) for p in read_llm) or "(none could be read, or no prompt is paired)",
-        llm_standing=standing, max_gaps=MAX_GAPS, max_questions=MAX_QUESTIONS,
+        llm_standing=standing, max_gaps=MAX_GAPS, max_questions=MAX_QUESTIONS, direction=_direction(direction),
         questions="\n".join(f"Q{n}. {q['question']} ({QUESTION_SOURCES[q['source']]})" for n, q in enumerate(asked, start=1)) or "(none)",
     )
     try:
@@ -311,7 +328,7 @@ def compare(
 
 def gather(
     db: Session, client: Client, *, search: str, intent: dict[str, Any], page_url: str, page_type: str, own: dict[str, Any],
-    reader=_read_all, ask=None, questions: list[dict[str, Any]] | None = None,
+    reader=_read_all, ask=None, questions: list[dict[str, Any]] | None = None, direction: str | None = None,
 ) -> dict[str, Any]:
     """Everything about who is winning for the term: the ranking pages, the platforms' answers, the pages read, and the gaps."""
     own_hosts = {_host(client.domain), _host(page_url)}
@@ -323,7 +340,7 @@ def gather(
     by_url = {p["url"]: p for p in pages}
     search_pages = [by_url[u] for u in search_urls if u in by_url]
     llm_pages = [by_url[u] for u in llm_urls if u in by_url]
-    comparison = compare(search=search, intent=intent, page_url=page_url, page_type=page_type, own=own, search_pages=search_pages, llm_pages=llm_pages, llm=llm, ask=ask, questions=questions)
+    comparison = compare(search=search, intent=intent, page_url=page_url, page_type=page_type, own=own, search_pages=search_pages, llm_pages=llm_pages, llm=llm, ask=ask, questions=questions, direction=direction)
     trim = lambda p: {k: p.get(k) for k in ("url", "read", "reason", "title", "word_count", "schema_types")}  # noqa: E731
     return {
         "search": {"ranked": ranked, "client_ranks": [r for r in ranked if _host(r["url"]) in own_hosts], "pages": [trim(p) for p in search_pages]},

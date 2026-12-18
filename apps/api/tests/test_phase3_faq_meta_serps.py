@@ -670,7 +670,8 @@ def test_client_style_notes_crud_and_prompt_injection(client, db, tier, client_a
     )
     assert ga_out["context"]["style_notes"] == client_a.style_notes
     draft_out = ga.draft(ga_out, "2026-10")
-    assert any(client_a.style_notes in line for line in draft_out["evidence"])
+    # The drafting tools apply the style notes. They are not pasted into the task, where a sixty line guide buried the work.
+    assert not any(client_a.style_notes in line for line in draft_out["evidence"])
 
     diag_out = pd.diagnose(
         search="mineral sunscreen",
