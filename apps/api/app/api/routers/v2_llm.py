@@ -236,9 +236,11 @@ def llm_overview(
     db: Annotated[Session, Depends(get_db)],
     run_id: UUID | None = None,
 ) -> dict:
+    runner.close_orphaned_runs(db, client.id)
     out = report.overview(db, client, runner.brand_config(db, client).brand_name, run_id)
     # What the screen needs to show something is happening: a job queued or under way, and how far a running run has got.
     out["queued"] = db.query(SyncJob.id).filter(SyncJob.client_id == client.id, SyncJob.source == "llm_visibility", SyncJob.status.in_(ACTIVE_JOB)).first() is not None
+    out["last_failure"] = runner.last_failure(db, client.id)
     if out.get("running"):
         out["running"]["answered"] = db.query(func.count()).select_from(LlmResponse).filter(LlmResponse.run_id == UUID(out["running"]["id"])).scalar() or 0
     return out

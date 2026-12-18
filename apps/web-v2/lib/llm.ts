@@ -66,6 +66,8 @@ export type LlmOverview = {
   running: (LlmRunInfo & { answered?: number }) | null;
   /** A run job is waiting its turn or under way on the worker. */
   queued?: boolean;
+  /** The newest run job, when it ended badly and nothing has run since. */
+  last_failure?: { at: string; status: "failed" | "partial"; message: string; run_completed: boolean } | null;
   run: LlmRunInfo | null;
   previous_run?: LlmRunInfo | null;
   summary?: { mentions: Pair; citations: Pair; visibility_rate: Pair; responses: number };
