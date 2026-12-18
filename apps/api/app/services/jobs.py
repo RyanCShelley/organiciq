@@ -28,6 +28,11 @@ RUNNING_JOB_STATUSES = (
 # Audit pulls can be large; still fail jobs that clearly hung after a deploy/crash.
 STALE_ACTIVE_JOB_MINUTES = 45
 
+# Jobs that legitimately run past the usual ceiling, given three times as long. An AI visibility run asks every
+# prompt on four platforms, twice on three of them (with web search and from memory), and a search answer from a
+# thinking model can take a minute or more: a large watchlist runs past 45 minutes, and was being cut off mid-run.
+LONG_RUNNING_SOURCES = frozenset({"gsc_queries", "llm_visibility"})
+
 # A queued job has not run yet, so it must not be aged off the same clock: a
 # full daily cycle (35 clients x 6 sources) legitimately sits in the queue for
 # hours. This ceiling only catches a queue that never drained at all.
@@ -130,7 +135,7 @@ def fail_stale_active_jobs(
     )
     for job in running:
         anchor = _as_utc(job.started_at) or _as_utc(job.updated_at) or _as_utc(job.created_at)
-        cutoff = now - timedelta(minutes=max_age_minutes * 3 if job.source == "gsc_queries" else max_age_minutes)
+        cutoff = now - timedelta(minutes=max_age_minutes * 3 if job.source in LONG_RUNNING_SOURCES else max_age_minutes)
         if anchor is None or anchor > cutoff:
             continue
         job.status = SyncJobStatus.FAILED

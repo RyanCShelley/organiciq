@@ -15,6 +15,7 @@ from app.llm_visibility import platforms
 from app.models.client import Client
 from app.services.jobs import check_stop
 from app.models.job import SyncJob, SyncJobStatus, ValidationStatus
+from app.services.jobs import ACTIVE_JOB_STATUSES
 from app.models.llm_visibility import ClientLlmPrompt, ClientLlmSettings, LlmResponse, LlmRun
 from app.models.watchlist import WatchlistBucket, WatchlistKeyword
 from app.services.competitors import bare_domain
@@ -97,6 +98,54 @@ def prompts_for(db: Session, client: Client) -> list[dict]:
     return out
 
 
+#: Column widths in `llm_responses`, so a long value is cut rather than failing the write.
+_WIDTHS = {"platform": 32, "reading": 16, "model": 64, "visibility_type": 24, "position": 64, "topic_cluster": 160, "keyword": 400}
+
+
+def _no_nul(value):
+    """Postgres refuses text with a NUL character in it, and a model's answer can carry one."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, list):
+        return [_no_nul(v) for v in value]
+    return value
+
+
+def clean_row(row: dict) -> dict:
+    """A row safe to write: no NUL characters, and no value wider than its column."""
+    out = {k: _no_nul(v) for k, v in row.items()}
+    for key, width in _WIDTHS.items():
+        if isinstance(out.get(key), str):
+            out[key] = out[key][:width]
+    return out
+
+
+def close_orphaned_runs(db: Session, client_id: UUID) -> int:
+    """Mark failed any run still "running" that no queued or running job is behind.
+
+    The worker can stop part way through a run (a deploy, a restart, the stuck-job sweep), and the run row was then
+    left "running" for ever: the screen showed a run in progress that would never finish, and no reason.
+    """
+    if db.query(SyncJob.id).filter(SyncJob.client_id == client_id, SyncJob.source == SOURCE, SyncJob.status.in_(ACTIVE_JOB_STATUSES)).first():
+        return 0
+    stuck = db.query(LlmRun).filter(LlmRun.client_id == client_id, LlmRun.status == "running").all()
+    if not stuck:
+        return 0
+    last = (
+        db.query(SyncJob.error_message)
+        .filter(SyncJob.client_id == client_id, SyncJob.source == SOURCE)
+        .order_by(SyncJob.created_at.desc())
+        .limit(1)
+        .scalar()
+    )
+    for run in stuck:
+        run.status = "failed"
+        run.error = (last or "The run stopped before it finished (the worker restarted or the job was cleared).")[:500]
+        run.completed_at = datetime.now(timezone.utc)
+    db.commit()
+    return len(stuck)
+
+
 def _ask_one(platform: str, item: dict, config: analysis.BrandConfig, reading: str = platforms.SEARCH) -> dict:
     """One prompt on one platform, one reading, analysed. Never raises: an error becomes an Error row."""
     base = {
@@ -131,6 +180,22 @@ def _ask_one(platform: str, item: dict, config: analysis.BrandConfig, reading: s
         return {**base, "visibility_type": "Error", "error": str(exc)[:500]}
 
 
+def _save(db: Session, run_id: UUID, client_id: UUID, row: dict) -> bool:
+    """Write one answer; False if it had to be kept as an Error row. One answer that will not save must not end the run."""
+    try:
+        db.add(LlmResponse(run_id=run_id, client_id=client_id, **clean_row(row)))
+        db.commit()
+        return True
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        logger.exception("LLM visibility answer would not save run=%s platform=%s", run_id, row.get("platform"))
+        keep = ("platform", "reading", "model", "query_text", "keyword", "topic_cluster")
+        db.add(LlmResponse(run_id=run_id, client_id=client_id, **clean_row({k: row.get(k) for k in keep}),
+                           visibility_type="Error", error=f"The answer would not save: {exc}"[:500]))
+        db.commit()
+        return False
+
+
 def run_for_client(db: Session, client: Client, *, triggered_by: str = "scheduler") -> LlmRun:
     items = prompts_for(db, client)
     chosen = platforms.enabled_platforms()
@@ -157,10 +222,9 @@ def run_for_client(db: Session, client: Client, *, triggered_by: str = "schedule
             for future in as_completed(futures):
                 check_stop()
                 row = future.result()
-                errors += 1 if row["visibility_type"] == "Error" else 0
+                saved = _save(db, run_id, client_id, row)
+                errors += 1 if row["visibility_type"] == "Error" or not saved else 0
                 cost += float(row.get("estimated_cost_usd") or 0)
-                db.add(LlmResponse(run_id=run_id, client_id=client_id, **row))
-                db.commit()
         finally:
             for pool in pools.values():
                 # cancel_futures: on a stop, the answers not yet asked are dropped instead of all being paid for.
@@ -201,6 +265,35 @@ def run_llm_visibility_job(db: Session, job: SyncJob) -> SyncJob:
     job.completed_at = datetime.now(timezone.utc)
     db.commit()
     return job
+
+
+def last_failure(db: Session, client_id: UUID) -> dict | None:
+    """The newest run job, if it ended badly and nothing has run since: what the screen says when a run stops.
+
+    Without it a run that failed left the screen as it was before, with the spinner gone and no reason given.
+    """
+    job = (
+        db.query(SyncJob)
+        .filter(SyncJob.client_id == client_id, SyncJob.source == SOURCE)
+        .order_by(SyncJob.created_at.desc())
+        .first()
+    )
+    if job is None or job.status not in (SyncJobStatus.FAILED, SyncJobStatus.PARTIAL):
+        return None
+    run = (
+        db.query(LlmRun)
+        .filter(LlmRun.client_id == client_id, LlmRun.started_at >= job.created_at)
+        .order_by(LlmRun.started_at.desc())
+        .first()
+    )
+    message = (run.error if run is not None and run.error else None) or job.error_message or "The run stopped without a reason."
+    return {
+        "at": (job.completed_at or job.created_at).isoformat(),
+        "status": job.status.value,
+        "message": message,
+        # A run that finished but every answer errored is still on screen, with its errors listed there.
+        "run_completed": bool(run is not None and run.status == "completed"),
+    }
 
 
 def latest_runs(db: Session, client_id: UUID, limit: int = 12) -> list[LlmRun]:

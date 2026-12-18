@@ -1156,34 +1156,41 @@ export function LlmScreen({ client, overview, settings, error }: { client: Clien
   const [tab, setTab] = useState<Tab>("overview");
   const [pending, start] = useTransition();
   const [runError, setRunError] = useState<string | null>(null);
-  const [queued, setQueued] = useState(false);
-  const running = Boolean(overview?.running) || Boolean(overview?.queued) || queued;
+  // When "Run now" was pressed, so the screen can tell this run's outcome from an older one.
+  const [queuedAt, setQueuedAt] = useState<number | null>(null);
+  const queued = queuedAt !== null;
+  const serverActive = Boolean(overview?.running) || Boolean(overview?.queued);
+  const running = serverActive || queued;
 
   // A run takes minutes; look again until it lands.
   useEffect(() => {
     if (!running) return;
-    // Look for twenty minutes at most: a first run that failed leaves nothing to land, and must not refresh the page for ever.
+    // While the server says a run is queued or under way, keep looking. Only a press the server never picked up
+    // gives up, after twenty minutes, so the page does not refresh for ever.
     let looks = 0;
     const t = setInterval(() => {
-      if (++looks > 150) {
+      if (++looks > 150 && !serverActive) {
         clearInterval(t);
-        setQueued(false);
+        setQueuedAt(null);
         return;
       }
       router.refresh();
     }, 8000);
     return () => clearInterval(t);
-  }, [running, router]);
+  }, [running, serverActive, router]);
   useEffect(() => {
-    if (overview?.running === null && queued && overview.runs.length) setQueued(false);
-  }, [overview, queued]);
+    if (queuedAt === null || serverActive || !overview) return;
+    // Done once the server shows an outcome newer than the press: a finished run, or a failure.
+    const after = (iso?: string | null) => Boolean(iso) && Date.parse(iso as string) >= queuedAt - 60_000;
+    if (after(overview.runs[0]?.started_at) || after(overview.last_failure?.at)) setQueuedAt(null);
+  }, [overview, queuedAt, serverActive]);
 
   const startRun = () =>
     start(async () => {
       setRunError(null);
       const r = await startLlmRunAction(client.id);
       if (r.ok) {
-        setQueued(true);
+        setQueuedAt(Date.now());
         router.refresh();
       } else setRunError(r.error);
     });
@@ -1230,6 +1237,11 @@ export function LlmScreen({ client, overview, settings, error }: { client: Clien
 
       {running ? <RunProgress overview={overview} /> : null}
       {runError ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{runError}</p> : null}
+      {!running && overview?.last_failure ? (
+        <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">
+          The last run, {day(overview.last_failure.at)}, {overview.last_failure.run_completed ? "finished with every answer in error" : "did not finish"}: {overview.last_failure.message}
+        </p>
+      ) : null}
       {error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{error}</p> : null}
 
       <nav className="flex flex-wrap gap-2" aria-label="LLM visibility views">

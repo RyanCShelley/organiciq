@@ -1,3 +1,4 @@
+from datetime import date
 from types import SimpleNamespace
 
 import pytest
@@ -499,3 +500,74 @@ def test_a_client_can_switch_the_memory_reading_off(client, db, client_a, admin_
     assert run.total_calls == 2 and {r.reading for r in rows} == {"search"}
     trend = client.get("/v2/llm/overview", headers=h).json()["trend"]
     assert trend[-1]["all_search"] is True
+
+
+# ── a run that stops ─────────────────────────────────────────────────────────
+
+
+def test_an_answer_with_a_nul_character_is_saved_and_does_not_end_the_run(db, client_a, keys, monkeypatch):
+    _watch(db, client_a, [("a", "p1")])
+    monkeypatch.setattr(platforms, "ask", lambda platform, prompt, reading=None: platforms.PlatformAnswer(text="odd\x00answer", input_tokens=1, output_tokens=1))
+    run = runner.run_for_client(db, client_a)
+    assert run.status == "completed" and run.total_errors == 0
+    assert {r.full_response for r in db.query(LlmResponse).filter(LlmResponse.run_id == run.id)} == {"oddanswer"}
+
+
+def test_an_answer_that_will_not_save_is_kept_as_an_error_and_the_run_finishes(db, client_a, keys, monkeypatch):
+    _watch(db, client_a, [("a", "p1")])
+    monkeypatch.setattr(platforms, "ask", lambda platform, prompt, reading=None: platforms.PlatformAnswer(text="fine", input_tokens=1, output_tokens=1))
+    real = runner.clean_row
+    calls = {"n": 0}
+
+    def bad_once(row):
+        calls["n"] += 1
+        out = real(row)
+        return {**out, "tokens_used": "not a number"} if calls["n"] == 1 else out
+
+    monkeypatch.setattr(runner, "clean_row", bad_once)
+    run = runner.run_for_client(db, client_a)
+    rows = db.query(LlmResponse).filter(LlmResponse.run_id == run.id).all()
+    assert run.status == "completed" and len(rows) == 3 and run.total_errors == 1
+    assert sum(1 for r in rows if r.visibility_type == "Error" and "would not save" in r.error) == 1
+
+
+def test_a_run_left_running_by_a_worker_restart_is_closed_and_the_reason_shown(client, db, client_a, admin_user, keys):
+    from app.models.job import SyncJob, SyncJobStatus
+
+    h = client_header(client_a.id, admin_user.email)
+    _watch(db, client_a, [("a", "p1")])
+    db.add(SyncJob(start_date=date.today(), end_date=date.today(), client_id=client_a.id, source="llm_visibility", status=SyncJobStatus.FAILED,
+                   error_message="Timed out after 45 minutes while syncing (stuck job cleared)"))
+    db.commit()
+    db.add(LlmRun(client_id=client_a.id, platforms=["openai"], total_calls=10))
+    db.commit()
+    out = client.get("/v2/llm/overview", headers=h).json()
+    assert out["running"] is None and out["queued"] is False
+    assert out["last_failure"]["status"] == "failed" and "Timed out" in out["last_failure"]["message"]
+    assert out["last_failure"]["run_completed"] is False
+    assert db.query(LlmRun).filter(LlmRun.client_id == client_a.id).one().status == "failed"
+
+
+def test_a_run_still_behind_a_live_job_is_left_running(client, db, client_a, admin_user, keys):
+    from app.models.job import SyncJob, SyncJobStatus
+
+    h = client_header(client_a.id, admin_user.email)
+    db.add(SyncJob(start_date=date.today(), end_date=date.today(), client_id=client_a.id, source="llm_visibility", status=SyncJobStatus.FETCHING))
+    db.add(LlmRun(client_id=client_a.id, platforms=["openai"], total_calls=10))
+    db.commit()
+    out = client.get("/v2/llm/overview", headers=h).json()
+    assert out["running"] is not None and out["queued"] is True and out["last_failure"] is None
+
+
+def test_an_ai_visibility_run_is_given_longer_than_45_minutes_before_it_is_called_stuck(db, client_a):
+    from datetime import datetime, timedelta, timezone
+
+    from app.models.job import SyncJob, SyncJobStatus
+    from app.services.jobs import fail_stale_active_jobs
+
+    started = datetime.now(timezone.utc) - timedelta(minutes=70)
+    llm = SyncJob(start_date=date.today(), end_date=date.today(), client_id=client_a.id, source="llm_visibility", status=SyncJobStatus.FETCHING, started_at=started)
+    ga = SyncJob(start_date=date.today(), end_date=date.today(), client_id=client_a.id, source="ga4", status=SyncJobStatus.FETCHING, started_at=started)
+    db.add_all([llm, ga])
+    db.commit()
+    assert [j.source for j in fail_stale_active_jobs(db)] == ["ga4"]
