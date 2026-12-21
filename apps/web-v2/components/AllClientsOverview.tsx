@@ -390,7 +390,7 @@ export function AllClientsOverview({ data }: { data: ClientsOverviewResponse }) 
                 onSort={handleSort}
               />
               <SortHeader
-                label="Impressions (GSC+Bing)"
+                label="Impressions (Google · Bing)"
                 column="impressions"
                 activeKey={sortKey}
                 dir={sortDir}
@@ -414,7 +414,7 @@ export function AllClientsOverview({ data }: { data: ClientsOverviewResponse }) 
                 onSort={handleSort}
               />
               <SortHeader
-                label="Search Clicks"
+                label="Search Clicks (Google · Bing)"
                 column="clicks"
                 activeKey={sortKey}
                 dir={sortDir}
@@ -514,9 +514,15 @@ export function AllClientsOverview({ data }: { data: ClientsOverviewResponse }) 
                         {formatNumber(row.impressions)}
                         <TrendDelta pct={row.impressions_change_pct} />
                       </div>
+                      {row.bing_impressions != null ? (
+                        <div className="text-xs text-[var(--text-secondary)]">
+                          Bing {formatNumber(row.bing_impressions)}
+                          <TrendDelta pct={row.bing_impressions_change_pct ?? null} />
+                        </div>
+                      ) : null}
                       {row.current_impressions_goal != null ? (
                         <div className="text-xs text-[var(--text-secondary)]">
-                          goal {formatNumber(row.current_impressions_goal)}
+                          Google + Bing goal {formatNumber(row.current_impressions_goal)}
                           {row.impressions_goal_progress_pct != null
                             ? ` (${Math.round(row.impressions_goal_progress_pct)}%)`
                             : ""}
@@ -554,9 +560,15 @@ export function AllClientsOverview({ data }: { data: ClientsOverviewResponse }) 
                         {formatNumber(row.clicks)}
                         <TrendDelta pct={row.clicks_change_pct ?? null} />
                       </div>
+                      {row.bing_clicks != null ? (
+                        <div className="text-xs text-[var(--text-secondary)]">
+                          Bing {formatNumber(row.bing_clicks)}
+                          <TrendDelta pct={row.bing_clicks_change_pct ?? null} />
+                        </div>
+                      ) : null}
                       {row.current_clicks_goal != null ? (
                         <div className="text-xs text-[var(--text-secondary)]">
-                          goal {formatNumber(row.current_clicks_goal)}
+                          Google + Bing goal {formatNumber(row.current_clicks_goal)}
                           {row.clicks_goal_progress_pct != null
                             ? ` (${Math.round(row.clicks_goal_progress_pct)}%)`
                             : ""}

@@ -245,29 +245,28 @@ def build_clients_overview(
     }
 
     pillars_by_client = {c.id: lead_goals.current_pillar_goals(c, on=cur_end) for c in clients}
-    bing_client_ids = [
-        c.id for c in clients if pillars_by_client[c.id]["monthly_gsc_impressions"]
-    ]
-    bing_by_client: dict[UUID, tuple[int, int]] = {}
-    if bing_client_ids:
-        bing_rows = (
-            db.query(
-                FactBingQueryStat.client_id,
-                func.coalesce(func.sum(FactBingQueryStat.impressions), 0).label("impressions"),
-                func.coalesce(func.sum(FactBingQueryStat.clicks), 0).label("clicks"),
-            )
-            .filter(
-                FactBingQueryStat.client_id.in_(bing_client_ids),
-                FactBingQueryStat.week_start >= cur_start,
-                FactBingQueryStat.week_start <= cur_end,
-            )
-            .group_by(FactBingQueryStat.client_id)
-            .all()
+    # Bing sits beside Google for every client, never inside Google's figures. Search goals are set on Google + Bing
+    # (Baseline's "GSC + Bing impr/mo"), so goal progress adds them, and says so. A Bing week counts in the window it starts in.
+    bing_in_cur = and_(FactBingQueryStat.week_start >= cur_start, FactBingQueryStat.week_start <= cur_end)
+    bing_by_client = {
+        row.client_id: row
+        for row in db.query(
+            FactBingQueryStat.client_id,
+            func.coalesce(func.sum(FactBingQueryStat.impressions).filter(bing_in_cur), 0).label("impressions"),
+            func.coalesce(func.sum(FactBingQueryStat.clicks).filter(bing_in_cur), 0).label("clicks"),
+            func.count(FactBingQueryStat.client_id).filter(bing_in_cur).label("cur_rows"),
+            func.coalesce(func.sum(FactBingQueryStat.impressions).filter(FactBingQueryStat.week_start < cur_start), 0).label("prev_impressions"),
+            func.coalesce(func.sum(FactBingQueryStat.clicks).filter(FactBingQueryStat.week_start < cur_start), 0).label("prev_clicks"),
+            func.count(FactBingQueryStat.client_id).filter(FactBingQueryStat.week_start < cur_start).label("prev_rows"),
         )
-        bing_by_client = {
-            row.client_id: (int(row.impressions or 0), int(row.clicks or 0))
-            for row in bing_rows
-        }
+        .filter(
+            FactBingQueryStat.client_id.in_(client_ids),
+            FactBingQueryStat.week_start >= prev_start,
+            FactBingQueryStat.week_start <= cur_end,
+        )
+        .group_by(FactBingQueryStat.client_id)
+        .all()
+    }
 
     items: list[ClientOverviewItemOut] = []
     for c in clients:
@@ -342,11 +341,15 @@ def build_clients_overview(
         cur_impr_goal = pillar["monthly_gsc_impressions"]
         cur_clicks_goal = pillar["monthly_gsc_clicks"]
         cur_sess_goal = pillar["monthly_sessions"]
-        bing_impr_cur, bing_clicks_cur = bing_by_client.get(c.id, (0, 0))
-        if bing_impr_cur > 0:
-            impressions = (impressions or 0) + bing_impr_cur
-        if bing_clicks_cur > 0:
-            clicks = (clicks or 0) + bing_clicks_cur
+        b_row = bing_by_client.get(c.id)
+        has_bing = b_row is not None and int(b_row.cur_rows or 0) > 0
+        bing_impressions = int(b_row.impressions) if has_bing else None
+        bing_clicks = int(b_row.clicks) if has_bing else None
+        bing_prev = b_row is not None and int(b_row.prev_rows or 0) > 0
+        bing_impressions_change_pct = _pct_change(float(b_row.impressions), float(b_row.prev_impressions)) if has_bing and bing_prev else None
+        bing_clicks_change_pct = _pct_change(float(b_row.clicks), float(b_row.prev_clicks)) if has_bing and bing_prev else None
+        search_impressions = None if impressions is None and bing_impressions is None else (impressions or 0) + (bing_impressions or 0)
+        search_clicks = None if clicks is None and bing_clicks is None else (clicks or 0) + (bing_clicks or 0)
 
         missing_setup: list[str] = []
         if not (c.baseline_projection_json or {}).get("checkpoints"):
@@ -386,15 +389,19 @@ def build_clients_overview(
                 avg_position_change=avg_position_change,
                 impressions_change_pct=impressions_change_pct,
                 current_impressions_goal=cur_impr_goal,
+                bing_impressions=bing_impressions,
+                bing_clicks=bing_clicks,
+                bing_impressions_change_pct=bing_impressions_change_pct,
+                bing_clicks_change_pct=bing_clicks_change_pct,
                 impressions_goal_progress_pct=(
-                    round((impressions / cur_impr_goal) * 100, 1)
-                    if cur_impr_goal and impressions is not None
+                    round((search_impressions / cur_impr_goal) * 100, 1)
+                    if cur_impr_goal and search_impressions is not None
                     else None
                 ),
                 current_clicks_goal=cur_clicks_goal,
                 clicks_goal_progress_pct=(
-                    round((clicks / cur_clicks_goal) * 100, 1)
-                    if cur_clicks_goal and clicks is not None
+                    round((search_clicks / cur_clicks_goal) * 100, 1)
+                    if cur_clicks_goal and search_clicks is not None
                     else None
                 ),
                 total_sessions=total_sessions,
