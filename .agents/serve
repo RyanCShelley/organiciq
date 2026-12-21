@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+state="$PWD/.agents/local"
+for ((attempt = 0; attempt < 120; attempt++)); do
+  if [[ -s "$state/secrets" ]]; then
+    break
+  fi
+  sleep 1
+done
+if [[ ! -s "$state/secrets" ]]; then
+  echo "Development configuration is missing. Check Polaris workspace setup and resume." >&2
+  exit 1
+fi
+set -a
+source "$state/secrets"
+set +a
+
+case "$1" in
+  web)
+    export API_URL=http://127.0.0.1:8000
+    export AUTH_URL="${POLARIS_PREVIEW_ORIGIN:-http://127.0.0.1:3001}"
+    export PATH="$state/node/node_modules/.bin:$PATH"
+    export npm_config_cache="$state/npm-cache"
+    cd apps/web-v2
+    exec npm run dev -- --hostname 0.0.0.0
+    ;;
+  api)
+    for ((attempt = 0; attempt < 120; attempt++)); do
+      if [[ -f "$state/database-ready" ]] && (true > /dev/tcp/127.0.0.1/5432) 2>/dev/null; then
+        export APP_ENV=development DAILY_SYNC_ENABLED=false HEALTH_DIGEST_ENABLED=false
+        export DATABASE_URL=postgresql+psycopg://organiciq:organiciq@127.0.0.1:5432/organiciq
+        cd apps/api
+        exec "$state/venv/bin/uvicorn" app.main:app --host 0.0.0.0 --port 8000 --reload
+      fi
+      sleep 1
+    done
+    echo "Development database is not ready. Check Polaris workspace resume." >&2
+    exit 1
+    ;;
+esac
