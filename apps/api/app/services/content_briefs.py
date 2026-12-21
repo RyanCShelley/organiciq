@@ -241,7 +241,8 @@ def topic_detail(db: Session, client: Client, label: str) -> dict[str, Any] | No
     terms = [" ".join(t.lower().split()) for t in topic.get("example_searches") or []]
     start = date.today() - timedelta(days=LOOKBACK_DAYS)
     q = func.lower(func.trim(FactGscQueryPage.query))
-    shown = {k: (i, c, p) for k, i, c, p in db.query(q, func.sum(FactGscQueryPage.impressions), func.sum(FactGscQueryPage.clicks), func.avg(FactGscQueryPage.average_position)).filter(
+    shown = {k: (i, c, p) for k, i, c, p in db.query(q, func.sum(FactGscQueryPage.impressions), func.sum(FactGscQueryPage.clicks),
+        func.sum(FactGscQueryPage.average_position * FactGscQueryPage.impressions) / func.nullif(func.sum(FactGscQueryPage.impressions), 0)).filter(
         FactGscQueryPage.client_id == client.id, FactGscQueryPage.date >= start, q.in_(terms)).group_by(q)} if terms else {}
     prices = {(m.keyword or "").strip().lower(): m for m in db.query(FactSerKeywordMetric).filter(FactSerKeywordMetric.client_id == client.id, func.lower(FactSerKeywordMetric.keyword).in_(terms))} if terms else {}
     tracked = {(k or "").strip().lower() for (k,) in db.query(FactSerKeyword.keyword).filter(FactSerKeyword.client_id == client.id, FactSerKeyword.is_tracked.is_(True))}

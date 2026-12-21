@@ -58,7 +58,10 @@ def pages_for_queries(
         FactGscQueryPage.query,
         FactGscQueryPage.normalized_url,
         func.sum(FactGscQueryPage.impressions).label("impressions"),
-        func.avg(FactGscQueryPage.average_position).label("position"),
+        # Impression-weighted, like every other position in the app: a plain average gives a day with 3 impressions
+        # the same say as a day with 3,000.
+        (func.sum(FactGscQueryPage.average_position * FactGscQueryPage.impressions)
+         / func.nullif(func.sum(FactGscQueryPage.impressions), 0)).label("position"),
     ).filter(
         FactGscQueryPage.client_id == client_id,
         FactGscQueryPage.date >= start,

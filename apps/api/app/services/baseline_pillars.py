@@ -128,7 +128,8 @@ def _watchlist_pillar(db: Session, client_id: Any, end_date: date) -> dict[str, 
             .filter(FactSerRanking.client_id == client_id, FactSerRanking.date == latest_date)
             .all()
         )
-        positions = [float(r.position) for r in ranks if r.position is not None and float(r.position) > 0]
+        # 0 and 101 both mean "not in the top 100" (decision_measurements.keyword_readings); neither is a rank.
+        positions = [float(r.position) for r in ranks if r.position is not None and 0 < float(r.position) <= 100]
         ranked = len(positions)
         top_3 = sum(1 for p in positions if p <= 3)
         top_10 = sum(1 for p in positions if p <= 10)
