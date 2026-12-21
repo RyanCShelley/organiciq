@@ -191,13 +191,13 @@ def test_ga4_pipeline_with_mocked_api(db, client_a):
     start_key = start.strftime("%Y%m%d")
     end_key = end.strftime("%Y%m%d")
     traffic_rows = [
-        _ga4_row([start_key, "/home", "google", "organic"], ["10", "8", "20", "7", "95"]),
-        _ga4_row([end_key, "/", "(direct)", "(none)"], ["3", "3", "3", "1"]),
-        _ga4_row([start_key, "/ai", "chatgpt.com", "referral"], ["2", "2", "5", "2"]),
+        _ga4_row([start_key, "/home", "google", "organic", "Organic Search"], ["10", "8", "20", "7", "95"]),
+        _ga4_row([end_key, "/", "(direct)", "(none)", "Direct"], ["3", "3", "3", "1"]),
+        _ga4_row([start_key, "/ai", "chatgpt.com", "referral", "Referral"], ["2", "2", "5", "2"]),
     ]
     event_rows = [
-        _ga4_row([start_key, "/home", "google", "organic", "generate_lead"], ["2"]),
-        _ga4_row([start_key, "/home", "google", "organic", ""], ["9"]),
+        _ga4_row([start_key, "/home", "google", "organic", "generate_lead", "Organic Search"], ["2"]),
+        _ga4_row([start_key, "/home", "google", "organic", "", "Organic Search"], ["9"]),
     ]
 
     def fake_run_report(*, dimensions, **_kwargs):
@@ -277,3 +277,30 @@ def test_two_landing_pages_that_normalize_alike_are_added_not_rejected(db, clien
     assert len(facts) == 1
     assert facts[0].sessions == Decimal("15")
     assert facts[0].views == Decimal("4")
+
+
+def test_organic_is_ga4s_organic_search_channel_with_ai_referrals_split_out(db, client_a):
+    """One definition of organic: GA4's default channel group decides, the agency's AI rules carve AI
+    referrals out of it, and source/medium rules only fill in rows pulled without a channel group."""
+    _seed_channel_rules(db)
+    start, end = _window(2)
+    job = SyncJob(id=uuid4(), client_id=client_a.id, source="ga4", start_date=start, end_date=end, status=SyncJobStatus.QUEUED)
+    db.add(job)
+    db.flush()
+    rows = (
+        ("/a", "duckduckgo", "organic", "Organic Search"),  # no agency rule, but GA4 knows it is organic search
+        ("/b", "google", "organic", "Paid Search"),  # GA4's channel wins over a source/medium rule
+        ("/c", "chatgpt.com", "referral", "Referral"),  # AI carved out of GA4's channel
+        ("/d", "google", "organic", None),  # pulled before the channel group: the rules still classify it
+    )
+    for page, source, medium, group in rows:
+        db.add(StagingGa4Traffic(job_id=job.id, client_id=client_a.id, raw={}, date=start, landing_page=page,
+            session_source=source, session_medium=medium, session_default_channel_group=group,
+            sessions=Decimal("1"), active_users=Decimal("1"), views=Decimal("1")))
+    db.commit()
+    publish_ga4(db, job)
+    by_page = {f.normalized_url.rsplit("/", 1)[-1]: f.channel for f in db.query(FactGa4Traffic).filter(FactGa4Traffic.client_id == client_a.id)}
+    assert by_page == {
+        "a": OrganicChannel.ORGANIC_SEARCH, "b": OrganicChannel.PAID_SEARCH,
+        "c": OrganicChannel.AI_REFERRAL, "d": OrganicChannel.ORGANIC_SEARCH,
+    }

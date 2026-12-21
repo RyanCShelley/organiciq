@@ -144,7 +144,8 @@ def test_opted_in_fetch_keeps_the_old_and_native_reports_separate(db,client_a,mo
     monkeypatch.setattr('app.ingestion.ga4.fetch._load_ga4_integration',lambda *args:integration)
     monkeypatch.setattr('app.ingestion.ga4.fetch.access_token_for_client',lambda *args:'test')
     assert fetch_ga4(db,j)==(2,0)
-    assert 'sessionDefaultChannelGroup' not in source.call_args_list[0].kwargs['dimensions']
+    # Every GA4 pull carries GA4's channel group: one definition of organic for every report.
+    assert source.call_args_list[0].kwargs['dimensions'][-1]=='sessionDefaultChannelGroup'
     assert source.call_args_list[2].kwargs['dimensions'][-1]=='sessionDefaultChannelGroup'
     assert j.params_json['ga4_extract']['complete'] and j.params_json['ga4_extract']['native_complete']
     assert {r.report_basis for r in db.query(StagingGa4Traffic).filter_by(job_id=j.id)}=={'legacy','native'}

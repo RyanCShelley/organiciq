@@ -105,7 +105,9 @@ def fetch_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
         property_id=property_id,
         start_date=job.start_date,
         end_date=job.end_date,
-        dimensions=["date", "landingPage", "sessionSource", "sessionMedium"],
+        # sessionDefaultChannelGroup: "organic" is GA4's Organic Search channel, with AI referrals split out
+        # (ingestion/channels.classify_channel). Source and medium alone are only the fallback.
+        dimensions=["date", "landingPage", "sessionSource", "sessionMedium", "sessionDefaultChannelGroup"],
         metrics=["sessions", "activeUsers", "screenPageViews", "engagedSessions", "userEngagementDuration"],
         **filter_kw,
     )
@@ -114,7 +116,7 @@ def fetch_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
         property_id=property_id,
         start_date=job.start_date,
         end_date=job.end_date,
-        dimensions=["date", "landingPage", "sessionSource", "sessionMedium", "eventName"],
+        dimensions=["date", "landingPage", "sessionSource", "sessionMedium", "eventName", "sessionDefaultChannelGroup"],
         metrics=["eventCount"],
         **filter_kw,
     )
@@ -141,8 +143,8 @@ def fetch_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
 
     complete = bool(getattr(traffic_rows, "complete", False) and getattr(event_rows, "complete", False))
     if complete:
-        _validate_report_rows(traffic_rows, dimensions=4, metrics=5)
-        _validate_report_rows(event_rows, dimensions=5, metrics=1)
+        _validate_report_rows(traffic_rows, dimensions=5, metrics=5)
+        _validate_report_rows(event_rows, dimensions=6, metrics=1)
         if any(not _dim(row, 4) for row in event_rows):
             raise ValueError("GA4 event name is missing")
 
@@ -156,7 +158,7 @@ def fetch_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
         if not raw_date:
             continue
         traffic_staged.append({**base, "raw": row, "date": _parse_ga4_date(raw_date), "landing_page": _dim(row, 1),
-            "session_source": _dim(row, 2), "session_medium": _dim(row, 3),
+            "session_source": _dim(row, 2), "session_medium": _dim(row, 3), "session_default_channel_group": _dim(row, 4),
             "sessions": _metric(row, 0), "active_users": _metric(row, 1), "views": _metric(row, 2), "engaged_sessions": _metric(row, 3),
             "engagement_seconds": _metric(row, 4)})
     event_staged: list[dict] = []
@@ -167,7 +169,7 @@ def fetch_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
             continue
         event_staged.append({**base, "raw": row, "date": _parse_ga4_date(raw_date), "landing_page": _dim(row, 1),
             "session_source": _dim(row, 2), "session_medium": _dim(row, 3),
-            "event_name": event_name, "event_count": int(_metric(row, 0))})
+            "event_name": event_name, "session_default_channel_group": _dim(row, 5), "event_count": int(_metric(row, 0))})
     _bulk_stage(db, StagingGa4Traffic, traffic_staged)
     _bulk_stage(db, StagingGa4Event, event_staged)
     _bulk_stage(db, StagingGa4Traffic, [{**base, "raw": row, "date": _parse_ga4_date(_dim(row, 0)), "landing_page": _dim(row, 1),
