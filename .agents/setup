@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+state="$PWD/.agents/local"
+mkdir -p "$state"
+export UV_CACHE_DIR="$state/uv-cache"
+export UV_PYTHON_INSTALL_DIR="$state/python"
+export npm_config_cache="$state/npm-cache"
+
+python_version=3.13
+node_version=22.22.0
+if [[ ! -x "$state/node/node_modules/.bin/node" ]] ||
+   [[ "$("$state/node/node_modules/.bin/node" --version)" != "v$node_version" ]]; then
+  npm install --prefix "$state/node" --no-save --no-package-lock "node@$node_version"
+fi
+export PATH="$state/node/node_modules/.bin:$PATH"
+
+python_inputs=$(sha256sum "$0" apps/api/requirements{,-dev}.txt | sha256sum)
+if [[ ! -x "$state/venv/bin/python" ]] ||
+   [[ "$(cat "$state/python-inputs" 2>/dev/null)" != "$python_inputs" ]]; then
+  rm -f "$state/python-inputs"
+  uv venv --clear --python "$python_version" "$state/venv"
+  uv pip install --python "$state/venv/bin/python" -r apps/api/requirements-dev.txt
+  printf '%s\n' "$python_inputs" > "$state/python-inputs"
+fi
+
+web_inputs=$(sha256sum "$0" apps/web-v2/package{,-lock}.json | sha256sum)
+if [[ ! -x apps/web-v2/node_modules/.bin/next ]] ||
+   [[ "$(cat "$state/web-inputs" 2>/dev/null)" != "$web_inputs" ]]; then
+  rm -f "$state/web-inputs"
+  npm --prefix apps/web-v2 ci --include=dev
+  printf '%s\n' "$web_inputs" > "$state/web-inputs"
+fi
+
+docker compose -f docker-compose.yml -f .agents/compose.yaml pull --policy missing db

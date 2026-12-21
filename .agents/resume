@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+state="$PWD/.agents/local"
+mkdir -p "$state"
+exec 9>"$state/resume.lock"
+flock -w 120 9
+rm -f "$state/database-ready"
+
+compose=(docker compose -f docker-compose.yml -f .agents/compose.yaml)
+"${compose[@]}" up -d --wait --wait-timeout 90 db
+"${compose[@]}" exec -T db psql -X -v ON_ERROR_STOP=1 -U organiciq -d postgres <<'SQL'
+SELECT 'CREATE DATABASE organiciq_test'
+WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'organiciq_test')
+\gexec
+SQL
+
+# Keep these development keys stable for the lifetime of the local database.
+if [[ ! -s "$state/secrets" ]]; then
+  umask 077
+  "$state/venv/bin/python" - <<'PY' > "$state/secrets.tmp"
+import secrets
+
+for name in ("AUTH_SECRET", "INTERNAL_API_SECRET", "INTEGRATION_TOKEN_KEY"):
+    print(f"{name}={secrets.token_urlsafe(48)}")
+PY
+  mv "$state/secrets.tmp" "$state/secrets"
+fi
+
+export DATABASE_URL=postgresql+psycopg://organiciq:organiciq@127.0.0.1:5432/organiciq
+export APP_ENV=development
+cd apps/api
+"$state/venv/bin/alembic" upgrade head
+touch "$state/database-ready"

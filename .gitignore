@@ -35,3 +35,6 @@ tsconfig.tsbuildinfo
 
 # Client lists for the bulk importer — real client data, never committed.
 clients.csv
+
+# Polaris machine-local development state
+.agents/local/

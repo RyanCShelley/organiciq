@@ -1,0 +1,9 @@
+services:
+  - name: web
+    label: Organic IQ web
+    port: 3001
+    command: .agents/serve web
+  - name: api
+    label: Organic IQ API
+    port: 8000
+    command: .agents/serve api
