@@ -16,6 +16,8 @@ from sqlalchemy.orm import Session
 from app.models.annotation import Annotation, AnnotationType
 from app.models.client import Client
 from app.models.config import ConversionDefinition
+from app.services.lead_conversions import counted_events
+from app.services.lead_exclusions import not_excluded
 from app.models.ga4 import FactGa4Event, FactGa4Traffic
 from app.models.seranking import FactSerRanking
 from app.services.dashboard import CHANNEL_LABELS
@@ -33,10 +35,16 @@ def _rate(part: float, whole: float) -> float | None:
 
 
 def key_events(db: Session, client: Client) -> list[dict[str, str]]:
-    """The events the team chose as conversions, with what each is called."""
+    """The events counted as leads (lead_conversions.counted_events), with what each is called.
+
+    The same list the Monthly Review, the Engine and the goals count; engagement events are not key actions.
+    """
+    names = set(counted_events(db, client))
+    if not names:
+        return []
     rows = (
         db.query(ConversionDefinition.event_name, ConversionDefinition.conversion_name, ConversionDefinition.conversion_type)
-        .filter(ConversionDefinition.client_id == client.id, ConversionDefinition.active.is_(True))
+        .filter(ConversionDefinition.client_id == client.id, ConversionDefinition.active.is_(True), ConversionDefinition.event_name.in_(names))
         .order_by(ConversionDefinition.is_primary.desc(), ConversionDefinition.conversion_name)
         .all()
     )
@@ -69,7 +77,7 @@ def _events_by(db: Session, client: Client, start: date, end: date, column, even
         db.query(column, func.sum(FactGa4Event.event_count))
         .filter(
             FactGa4Event.client_id == client.id, FactGa4Event.date >= start, FactGa4Event.date <= end,
-            FactGa4Event.event_name.in_(events), *extra,
+            FactGa4Event.event_name.in_(events), not_excluded(db, client.id), *extra,
         )
         .group_by(column)
         .all()
@@ -99,6 +107,19 @@ def totals(db: Session, client: Client, start: date, end: date, events: list[str
         "avg_seconds": round(seconds / timed, 1) if timed > 0 else None,
         "conversions": round(conversions), "conversion_rate": _rate(conversions, sessions),
     }
+
+
+def with_lead_rate(db: Session, client: Client, t: dict[str, Any], start: date, end: date) -> dict[str, Any]:
+    """Add the lead rate: visits with at least one key action ÷ visits, measured by GA4 for the exact range.
+
+    `conversion_rate` is key actions per 100 visits (repeats count), which is not a share of visits. When GA4
+    cannot measure the rate, `lead_rate` is None and `lead_rate_status` says why: never a made-up zero.
+    """
+    from app.services.lead_measurements import session_lead_measurement
+
+    m = session_lead_measurement(db, client, start, end)
+    return {**t, "lead_rate": m.get("conversion_rate_pct"), "lead_sessions": m.get("lead_sessions"),
+            "lead_rate_status": m.get("status") or "measured", "lead_rate_reason": m.get("reason")}
 
 
 def daily(db: Session, client: Client, start: date, end: date, events: list[str]) -> list[dict[str, Any]]:
@@ -309,8 +330,8 @@ def build(db: Session, client: Client, start: date, end: date, channel: str | No
         "to": end.isoformat(),
         "key_events": events,
         "has_engagement_time": has_time,
-        "totals": totals(db, client, start, end, names),
-        "totals_before": totals(db, client, *previous_range(start, end), names),
+        "totals": with_lead_rate(db, client, totals(db, client, start, end, names), start, end),
+        "totals_before": with_lead_rate(db, client, totals(db, client, *previous_range(start, end), names), *previous_range(start, end)),
         "daily": daily(db, client, start, end, names),
         "ai": ai_mentions(db, client, end),
         "channels": channels(db, client, start, end, names),

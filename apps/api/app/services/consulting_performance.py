@@ -15,7 +15,8 @@ from sqlalchemy.orm import Session
 
 from app.decisions.visibility_candidates import add_months
 from app.models.client import Client
-from app.models.config import ConversionDefinition, OrganicChannel
+from app.models.config import OrganicChannel
+from app.services.lead_conversions import counted_event_labels
 from app.models.ga4 import FactGa4Event, FactGa4Traffic
 from app.models.gsc import FactGscDaily
 from app.models.seranking import FactSerRanking
@@ -42,7 +43,7 @@ def _shift(month: str, months: int) -> str:
 
 def _lead_events(db: Session, client: Client) -> dict[str, str]:
     """GA4 event name -> the name the team gave the key action."""
-    return {d.event_name: d.conversion_name for d in db.query(ConversionDefinition).filter(ConversionDefinition.client_id == client.id, ConversionDefinition.active.is_(True), ConversionDefinition.conversion_type == "lead")}
+    return counted_event_labels(db, client)
 
 
 def _sessions(db: Session, client: Client, month: str, channel: OrganicChannel | None = None) -> float | None:

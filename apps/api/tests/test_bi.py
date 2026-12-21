@@ -30,6 +30,7 @@ def h(client_a, admin_user):
 
 
 def seed(db, client_a):
+    client_a.business_model = "ecommerce"  # purchases are its key actions (lead_conversions.counted_events)
     db.add(ConversionDefinition(client_id=client_a.id, event_name="purchase", conversion_name="Purchase", conversion_type="ecommerce", is_primary=True))
     traffic(db, client_a, date(2026, 10, 5), HOME, OrganicChannel.ORGANIC_SEARCH, 100, 40, seconds=4000)
     traffic(db, client_a, date(2026, 10, 6), SPF, OrganicChannel.ORGANIC_SEARCH, 50, 10, seconds=500)

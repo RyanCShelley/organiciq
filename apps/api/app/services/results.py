@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 
 from app.services.lead_exclusions import not_excluded
 from app.models.client import Client
-from app.models.config import ConversionDefinition
+from app.services.lead_conversions import counted_events
 from app.models.decision import EngineAction, MonthlyRecord
 from app.models.ga4 import FactGa4Event, FactGa4Traffic
 from app.models.gsc import FactGscPage, FactGscQueryPage
@@ -269,14 +269,7 @@ def _page_lead_rate(
 ) -> Measurement:
     if not url:
         return Measurement(None, "the action names no page")
-    lead_events = [
-        d.event_name
-        for d in db.query(ConversionDefinition).filter(
-            ConversionDefinition.client_id == client_id,
-            ConversionDefinition.active.is_(True),
-            ConversionDefinition.conversion_type == "lead",
-        )
-    ]
+    lead_events = counted_events(db, client_id)
     if not lead_events:
         return Measurement(None, "no GA4 event is counted as a lead")
 

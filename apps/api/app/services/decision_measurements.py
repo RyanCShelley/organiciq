@@ -10,6 +10,7 @@ from sqlalchemy import func
 from app.models.ga4 import FactGa4Event, FactGa4Traffic
 from app.models.seranking import FactSerKeyword, FactSerRanking
 from app.services.lead_goals import current_lead_goal
+from app.services.lead_exclusions import not_excluded
 from app.services.watchlist import automatic_focus as read
 from app.models.decision import DecisionThreshold
 from app.decisions.ctr_curve import ai_overview_curve
@@ -131,7 +132,7 @@ def measure(db, client, *, end: date):
         # provide an observation before this summary calls it measured.
         count, total = db.query(func.count(FactGa4Event.id), func.sum(FactGa4Event.event_count)).filter(
             FactGa4Event.client_id == client.id, FactGa4Event.date >= start,
-            FactGa4Event.date <= end, FactGa4Event.event_name.in_(events)).one()
+            FactGa4Event.date <= end, FactGa4Event.event_name.in_(events), not_excluded(db, client.id)).one()
         leads = float(total or 0) if count else None
     goal, checkpoint = current_lead_goal(client, on=end)
     sessions = current["total"]

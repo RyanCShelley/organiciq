@@ -4,7 +4,6 @@ import json
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.dialects.postgresql import insert
-from app.models.config import ConversionDefinition
 from app.models.ga4 import Ga4LeadMeasurement
 from app.models.integration import Integration, IntegrationProvider
 from app.ingestion.google_credentials import access_token_for_client, client_has_google_credentials
@@ -12,8 +11,9 @@ from app.ingestion.ga4.lead_sessions import fetch_lead_session_measurement
 
 
 def session_lead_measurement(db, client, start, end):
-    names = sorted({r[0] for r in db.query(ConversionDefinition.event_name).filter_by(
-        client_id=client.id, active=True, conversion_type="lead").all()})
+    from app.services.lead_conversions import counted_events
+
+    names = sorted(set(counted_events(db, client)))
     empty = {"basis": "sessions_with_selected_lead_event", "period": [start.isoformat(), end.isoformat()],
         "lead_events": names, "sessions": None, "lead_sessions": None, "conversion_rate_pct": None,
         "channel_scope": "all_channels", "path_scope": client.path_prefix}

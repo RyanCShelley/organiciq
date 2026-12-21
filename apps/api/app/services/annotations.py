@@ -16,7 +16,7 @@ from app.core.urls import normalize_url
 from app.services.lead_exclusions import not_excluded
 from app.models.annotation import Annotation, AnnotationResult, AnnotationType
 from app.models.client import Client
-from app.models.config import ConversionDefinition
+from app.services.lead_conversions import counted_events
 from app.models.decision import GrowthAction
 from app.models.ga4 import FactGa4Event, FactGa4Traffic
 from app.models.gsc import FactGscPage
@@ -249,16 +249,7 @@ def _maybe_number(value: str | None) -> float | None:
 
 
 def _lead_event_names(db: Session, client_id: UUID) -> list[str]:
-    rows = (
-        db.query(ConversionDefinition.event_name)
-        .filter(
-            ConversionDefinition.client_id == client_id,
-            ConversionDefinition.active.is_(True),
-            ConversionDefinition.conversion_type == "lead",
-        )
-        .all()
-    )
-    return [row[0] for row in rows]
+    return counted_events(db, client_id)
 
 
 def _exact_page_urls(db, client_id, page_url):
