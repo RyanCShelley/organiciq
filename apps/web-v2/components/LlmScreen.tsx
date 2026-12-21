@@ -291,7 +291,7 @@ function Overview({ client, data }: { client: Client; data: LlmOverview }) {
             {trend.map((t, i) => (
               <div key={t.run_id} className={`flex flex-1 flex-col items-center justify-end gap-1 ${i === searchFrom ? "border-l-2 border-dashed border-[var(--text-tertiary)] pl-1" : ""}`}>
                 <span className="text-xs tabular-nums">{pct(t.visibility_rate)}</span>
-                <div className="w-full rounded-t bg-[var(--brand-teal)]" style={{ height: `${Math.max(4, t.visibility_rate * 70)}px` }} />
+                <div className="w-full rounded-t bg-[var(--brand-teal)]" style={{ height: `${Math.max(4, (t.visibility_rate ?? 0) * 70)}px` }} />
                 <span className="text-[0.65rem] text-[var(--text-tertiary)]">{new Date(t.started_at).toLocaleDateString("en-US", { month: "short", day: "numeric" })}</span>
               </div>
             ))}
@@ -486,7 +486,7 @@ function ShareOfVoice({ client, data }: { client: Client; data: LlmOverview }) {
         </p>
       </div>
       <p className="text-sm text-[var(--text-secondary)]">
-        Share of voice is the share of a topic&apos;s answers that name each brand. The topic is the watchlist bucket the prompt belongs to.
+        Share of voice is each brand&apos;s share of all brand mentions in a topic&apos;s answers, so a topic adds up to 100%. How often answers name or cite you is your visibility rate, above. The topic is the watchlist bucket the prompt belongs to.
         {monthMode ? " A month pools every run, because one run is a snapshot and a model's answers move from day to day." : ""} Select a topic or a brand to read the answers behind it and see who is cited.
       </p>
       {error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{error}</p> : null}
@@ -507,7 +507,7 @@ function ShareOfVoice({ client, data }: { client: Client; data: LlmOverview }) {
                     <button type="button" onClick={() => setOpen({ cluster, brand: r.brand })} className="flex w-full items-center gap-3 rounded-md px-1 py-1 text-left text-sm hover:bg-[var(--bg)]" aria-label={`Answers in ${cluster} that name ${r.brand}`}>
                       <span className={`w-40 shrink-0 truncate ${r.is_self ? "font-bold" : ""}`}>{r.brand}</span>
                       <div className="h-3 flex-1 rounded bg-[var(--bg)]">
-                        <div className={`h-3 rounded ${r.is_self ? "bg-[var(--brand-teal)]" : "bg-[var(--text-tertiary)]"}`} style={{ width: `${Math.min(100, r.share.current * 100)}%` }} />
+                        <div className={`h-3 rounded ${r.is_self ? "bg-[var(--brand-teal)]" : "bg-[var(--text-tertiary)]"}`} style={{ width: `${Math.min(100, (r.share.current ?? 0) * 100)}%` }} />
                       </div>
                       <span className="w-12 text-right tabular-nums">{pct(r.share.current)}</span>
                       <span className="w-24 text-right"><Delta pair={r.share} percent first={monthMode ? "first month" : "first run"} /></span>

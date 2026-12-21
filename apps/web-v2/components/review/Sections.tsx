@@ -220,7 +220,7 @@ export function VisibilityCards({ review, cards }: { review: Review; cards: Scor
           <StatCard
             label="AI discovery visibility"
             source="AI runs"
-            value={rate ? `${Math.round(rate.current * 100)}%` : "–"}
+            value={rate && rate.current != null ? `${Math.round(rate.current * 100)}%` : "–"}
             changeNote={pts == null ? undefined : pts === 0 ? "unchanged vs the run before" : `${pts > 0 ? "up" : "down"} ${Math.abs(pts)} ${Math.abs(pts) === 1 ? "point" : "points"} vs the run before`}
             bar={v.ai_visibility_goal ? v.ai_visibility_progress_pct ?? 0 : undefined}
             note={v.ai_visibility_goal ? `${v.ai_visibility_progress_pct != null ? `${Math.round(v.ai_visibility_progress_pct)}% of ` : ""}${v.ai_visibility_goal}% target · ${runWhen}` : `Share of AI answers to discovery prompts that named or cited the brand · ${runWhen}`}

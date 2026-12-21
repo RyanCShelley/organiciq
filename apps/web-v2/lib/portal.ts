@@ -161,7 +161,7 @@ export type ExecData = {
   month: string; brand: string; kpis: ExecKpi[];
   clicks_by_month: { month: string; value: number | null }[]; clicks_year_ago_month: string;
   competitors: ExecCompetitor[]; topics: ExecTopic[];
-  ai_vendors: { name: string; share_pct: number; is_self: boolean }[]; ai_runs: number; ai_run_dates: string[];
+  ai_vendors: { name: string; share_pct: number | null; is_self: boolean }[]; ai_runs: number; ai_run_dates: string[];
   site_health?: SiteHealthSummary | null; priorities: { title: string; action: string }[]; about: string[]; sources: string[];
 };
 export type ReportKind = "monthly" | "executive";

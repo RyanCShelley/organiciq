@@ -58,9 +58,10 @@ def test_a_topic_shows_google_top_10_share_of_demand_beside_ai_share_and_leader(
     out = ce.build(db, client_a, "2026-10")
     sase, ai = topic(out, "SASE"), topic(out, "AI Security")
     assert (sase["keywords"], sase["searches_per_month"], sase["google_top10_pct"], sase["google_heat"]) == (2, 10000, 80.0, "green")
-    assert sase["ai_share_pct"] == 100.0 and sase["ai_heat"] == "green" and sase["ai_leader"]["is_self"] is True
-    assert ai["google_top10_pct"] == 0.0 and ai["google_heat"] == "red" and ai["ai_share_pct"] == 0.0 and ai["ai_leader"] == {"name": "Palo Alto", "share_pct": 100.0, "is_self": False}
-    assert ai["read_out"] == "A gap in both Google and AI answers. Palo Alto appears in 100% of AI answers."
+    # Share of voice: Acme 2, Fortinet 2 and Cisco 1 of the topic's 5 vendor mentions.
+    assert sase["ai_share_pct"] == 40.0 and sase["ai_heat"] == "green" and sase["ai_leader"]["is_self"] is True
+    assert ai["google_top10_pct"] == 0.0 and ai["google_heat"] == "red" and ai["ai_share_pct"] == 0.0 and ai["ai_leader"] == {"name": "Palo Alto", "share_pct": 66.7, "is_self": False}
+    assert ai["read_out"] == "A gap in both Google and AI answers. Palo Alto has 67% of vendor mentions in AI answers."
     assert sase["read_out"] == "Strong in Google and in AI answers."
 
 
@@ -77,14 +78,15 @@ def test_competitors_show_current_visibility_and_the_client_shows_its_three_mont
     seed(db, client_a)
     rows = {c["name"]: c for c in ce.build(db, client_a, "2026-10")["competitors"]}
     assert rows["Acme"]["is_self"] is True and rows["Acme"]["change_pct"] == 23.0
-    assert rows["Cisco"]["visibility"] == 30.0 and rows["Cisco"]["change_pct"] is None and rows["Fortinet"]["ai_share_pct"] == 50.0
+    assert rows["Cisco"]["visibility"] == 30.0 and rows["Cisco"]["change_pct"] is None and rows["Fortinet"]["ai_share_pct"] == 25.0
 
 
-def test_ai_share_of_voice_by_vendor_counts_answers_naming_each(db, client_a):
+def test_ai_share_of_voice_is_each_vendors_share_of_all_vendor_mentions(db, client_a):
     client_a.client_name = "Acme"
     seed(db, client_a)
     v = {x["name"]: x["share_pct"] for x in ce.build(db, client_a, "2026-10")["ai_vendors"]}
-    assert v == {"Acme": 50.0, "Fortinet": 50.0, "Cisco": 50.0, "Palo Alto": 50.0}
+    assert v == {"Acme": 25.0, "Fortinet": 25.0, "Cisco": 25.0, "Palo Alto": 25.0}  # 2 of 8 mentions each
+    assert sum(v.values()) == 100.0
 
 
 def test_the_headline_strip_and_clicks_by_month(db, client_a):

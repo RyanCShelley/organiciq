@@ -77,8 +77,9 @@ def test_platform_deltas_compare_with_the_previous_run():
 def test_share_of_voice_is_per_topic_cluster_and_includes_competitors():
     cur = [row("q1", "ChatGPT", "Mentioned", comps=["Rival"]), row("q2", "ChatGPT", "Not visible", comps=["Rival"])]
     sov = {r["brand"]: r for r in report.share_of_voice(cur, None, "Absolutely Natural")}
-    assert sov["Absolutely Natural"]["share"]["current"] == 0.5 and sov["Absolutely Natural"]["is_self"]
-    assert sov["Rival"]["share"]["current"] == 1.0 and sov["Rival"]["mentions"]["previous"] is None
+    # One brand mention against two for the rival: shares of all brand mentions in the topic add up to 1.
+    assert sov["Absolutely Natural"]["share"]["current"] == 0.3333 and sov["Absolutely Natural"]["is_self"]
+    assert sov["Rival"]["share"]["current"] == 0.6667 and sov["Rival"]["mentions"]["previous"] is None
 
 
 def test_the_brand_is_listed_in_every_topic_even_when_no_answer_named_it():
@@ -455,9 +456,11 @@ def test_share_of_voice_over_a_month_pools_every_run_and_shows_how_each_run_diff
     out = client.get("/v2/llm/share-of-voice", headers=h).json()
     assert out["month"] == "2026-10" and out["months"] == ["2026-10", "2026-09"] and len(out["runs"]) == 2 and out["previous_runs"] == 1 and out["answers"] == 6
     rows = {r["brand"]: r for r in out["share_of_voice"]}
-    assert rows[brand]["share"]["current"] == 0.5 and rows[brand]["mentions"]["current"] == 3 and rows[brand]["responses"] == 6, "3 of the month's 6 answers"
-    assert rows[brand]["share"]["previous"] == 0.0 and rows[brand]["share"]["delta"] == 0.5
-    assert rows[brand]["by_run"] == [0.5, 0.5] and rows["Badger"]["by_run"] == [1.0, 0.5] and round(rows["Badger"]["share"]["current"], 4) == 0.6667
+    # October: 3 brand mentions against Badger's 4, so 3 of 7 mentions.
+    assert rows[brand]["share"]["current"] == 0.4286 and rows[brand]["mentions"]["current"] == 3 and rows[brand]["responses"] == 6, "3 of the month's 7 mentions"
+    assert rows[brand]["share"]["previous"] == 0.0 and rows[brand]["share"]["delta"] == 0.4286
+    # Run 1: 1 brand mention against Badger's 2; run 2: 2 against 2.
+    assert rows[brand]["by_run"] == [0.3333, 0.5] and rows["Badger"]["by_run"] == [0.6667, 0.5] and rows["Badger"]["share"]["current"] == 0.5714
     september = client.get("/v2/llm/share-of-voice", params={"month": "2026-09"}, headers=h).json()
     assert september["answers"] == 2 and september["previous_runs"] == 0 and next(r for r in september["share_of_voice"] if r["brand"] == brand)["share"]["previous"] is None
     body = client.get("/v2/llm/share-of-voice/responses", params={"month": "2026-10"}, headers=h).json()
@@ -499,3 +502,16 @@ def test_a_client_can_switch_the_memory_reading_off(client, db, client_a, admin_
     assert run.total_calls == 2 and {r.reading for r in rows} == {"search"}
     trend = client.get("/v2/llm/overview", headers=h).json()["trend"]
     assert trend[-1]["all_search"] is True
+
+
+def test_visibility_rate_is_unmeasured_not_zero_when_no_answer_came_back():
+    s = report.summary([row("q", "ChatGPT", "Error")], None)
+    assert s["responses"] == 0 and s["visibility_rate"]["current"] is None and s["visibility_rate"]["delta"] is None
+
+
+def test_pooled_share_of_voice_adds_up_to_100_and_always_lists_the_client():
+    rows = [row("q1", "ChatGPT", "Mentioned", comps=["Rival"]), row("q2", "ChatGPT", "Not visible", comps=["Rival", "Other"])]
+    shares = {s["name"]: s["share_pct"] for s in report.pooled_share_of_voice(rows, "Acme")}
+    assert shares == {"Acme": 25.0, "Rival": 50.0, "Other": 25.0}
+    nobody = report.pooled_share_of_voice([row("q", "ChatGPT", "Not visible")], "Acme")
+    assert nobody == [{"name": "Acme", "mentions": 0, "share_pct": None, "is_self": True}]
