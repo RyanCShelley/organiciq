@@ -14,7 +14,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
 
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from app.decisions import visibility_candidates as vc
@@ -223,7 +223,10 @@ def page_detail(db: Session, client: Client, url: str, start: date, end: date) -
     bing = {}
     if searches:
         keys = [s["query"] for s in searches[:SEARCHES_PER_PAGE]]
-        for key, imp, clk, pos in db.query(FactBingQueryStat.query_key, func.sum(FactBingQueryStat.impressions), func.sum(FactBingQueryStat.clicks), func.avg(FactBingQueryStat.avg_impression_position)).filter(
+        for key, imp, clk, pos in db.query(FactBingQueryStat.query_key, func.sum(FactBingQueryStat.impressions), func.sum(FactBingQueryStat.clicks),
+            # Weighted by impressions over weeks that report a position, matching bing_summary above.
+            func.sum(FactBingQueryStat.avg_impression_position * FactBingQueryStat.impressions)
+            / func.nullif(func.sum(case((FactBingQueryStat.avg_impression_position.isnot(None), FactBingQueryStat.impressions))), 0)).filter(
             FactBingQueryStat.client_id == client.id, FactBingQueryStat.query_key.in_(keys), FactBingQueryStat.week_start >= start, FactBingQueryStat.week_start <= end).group_by(FactBingQueryStat.query_key):
             bing[key] = {"impressions": int(imp or 0), "clicks": int(clk or 0), "position": round(float(pos), 1) if pos is not None else None}
     for s in searches:

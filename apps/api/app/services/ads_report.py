@@ -32,12 +32,15 @@ def _totals(rows: list[Any]) -> dict[str, Any]:
     clk = sum(r.clicks for r in rows)
     cost = sum(_f(r.cost) for r in rows)
     conv = sum(_f(r.conversions) for r in rows)
-    eligible = sum(getattr(r, "eligible_impressions", 0) for r in rows)
+    eligible = sum(getattr(r, "eligible_impressions", 0) or 0 for r in rows)
+    # Share of eligible searches only counts rows Google reported a share for. Local Services rows and days with
+    # no impression share carry eligible=0; counting their impressions on top would push the share up, even past 100%.
+    shown = sum(r.impressions for r in rows if (getattr(r, "eligible_impressions", 0) or 0) > 0)
     return {
         "impressions": imp, "clicks": clk, "cost": round(cost, 2), "conversions": round(conv, 1),
         "ctr": round(100 * clk / imp, 2) if imp else None, "avg_cpc": round(cost / clk, 2) if clk else None,
         "cost_per_conversion": round(cost / conv, 2) if conv else None,
-        "share": round(100 * imp / eligible, 1) if eligible else None,
+        "share": round(100 * shown / eligible, 1) if eligible else None,
     }
 
 

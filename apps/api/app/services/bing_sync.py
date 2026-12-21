@@ -22,6 +22,33 @@ class BingNotReady(Exception):
     """No API key on this install, or no Bing site saved for the client."""
 
 
+def _weighted(a: float | None, a_weight: int, b: float | None, b_weight: int) -> float | None:
+    """Average of two positions weighted by how often each was seen; a side with no position or no weight drops out."""
+    parts = [(p, w) for p, w in ((a, a_weight), (b, b_weight)) if p is not None and w > 0]
+    if not parts:
+        return a if a is not None else b
+    return sum(p * w for p, w in parts) / sum(w for _, w in parts)
+
+
+def merge_query_rows(rows: list[dict]) -> dict[tuple, dict]:
+    """One row per (week, query). Bing can repeat a query within a week with different casing: counts are added and
+    positions are averaged by impressions (impression position) and clicks (click position), not kept from the first row."""
+    merged: dict[tuple, dict] = {}
+    for row in rows:
+        k = (row["week_start"], row["query"].lower())
+        entry = merged.get(k)
+        if entry is None:
+            merged[k] = {**row, "query_key": row["query"].lower()}
+            continue
+        entry["avg_impression_position"] = _weighted(
+            entry.get("avg_impression_position"), entry["impressions"], row.get("avg_impression_position"), row["impressions"])
+        entry["avg_click_position"] = _weighted(
+            entry.get("avg_click_position"), entry["clicks"], row.get("avg_click_position"), row["clicks"])
+        entry["impressions"] += row["impressions"]
+        entry["clicks"] += row["clicks"]
+    return merged
+
+
 def sync_query_stats(db: Session, client: Client) -> dict:
     """Fetch and upsert every week Bing still has. Safe to run again: a week is overwritten."""
     key = get_settings().bing_webmaster_api_key.strip()
@@ -32,16 +59,7 @@ def sync_query_stats(db: Session, client: Client) -> dict:
         raise BingNotReady("Save this client's Bing site first (Settings → Connections).")
 
     rows = bing.query_stats(key, site.site_url)
-    # One row per (week, query): Bing can repeat a query within a week with different casing.
-    merged: dict[tuple, dict] = {}
-    for row in rows:
-        k = (row["week_start"], row["query"].lower())
-        entry = merged.get(k)
-        if entry is None:
-            merged[k] = {**row, "query_key": row["query"].lower()}
-        else:
-            entry["impressions"] += row["impressions"]
-            entry["clicks"] += row["clicks"]
+    merged = merge_query_rows(rows)
 
     if merged:
         statement = insert(FactBingQueryStat).values(
