@@ -171,7 +171,9 @@ def assemble(current: dict, previous: dict, *, month: str, model: str | None, re
     lead_then = _channel(_get(previous, "conversions", "leads_by_channel"), "organic_search")
     organic_leads = _pair(_num(lead_now.get("leads")), _num(lead_then.get("leads")))
 
-    rate = _pair(_num(_get(current, "conversions", "lead_rate", "current")), _num(_get(previous, "conversions", "lead_rate", "current")))
+    # Lead rate = visits with at least one lead ÷ visits, measured by GA4 for the exact month (lead_measurements).
+    # Events ÷ visits counts repeats, so it is not a rate of visits; when GA4 cannot measure it the card says so.
+    rate = _pair(_num(_get(current, "conversions", "session_lead_rate", "current")), _num(_get(previous, "conversions", "session_lead_rate", "current")))
     search = {
         "clicks": _pair(_num(_get(current, "traffic", "gsc_clicks", "current")), _num(_get(previous, "traffic", "gsc_clicks", "current"))),
         "impressions": _pair(

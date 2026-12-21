@@ -25,7 +25,8 @@ from sqlalchemy.orm import Session
 from app.decisions.triage import LeadSignals, TrafficSignals, VisibilitySignals
 from app.services.lead_exclusions import not_excluded
 from app.models.client import Client
-from app.models.config import ClientConversionPage, ConversionDefinition, OrganicChannel
+from app.models.config import ClientConversionPage, OrganicChannel
+from app.services.lead_conversions import counted_events
 from app.models.crawl import FactCrawlInternalLink
 from app.models.decision import KeywordTarget
 from app.models.ga4 import FactGa4Event, FactGa4Traffic
@@ -451,14 +452,7 @@ def _next_step(
 
 
 def lead_signals(db: Session, client: Client, *, today: date) -> LeadSignals:
-    events = [
-        d.event_name
-        for d in db.query(ConversionDefinition).filter(
-            ConversionDefinition.client_id == client.id,
-            ConversionDefinition.active.is_(True),
-            ConversionDefinition.conversion_type == "lead",
-        )
-    ]
+    events = counted_events(db, client)
     configured = bool(events)
 
     month_start = today.replace(day=1)

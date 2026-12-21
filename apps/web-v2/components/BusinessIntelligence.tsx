@@ -14,6 +14,8 @@ import { presets, type Bi, type BiChange, type BiKeyword } from "@/lib/bi";
 
 const num = (n: number | null | undefined) => (n == null ? "–" : n.toLocaleString());
 const pct = (n: number | null | undefined) => (n == null ? "–" : `${n.toFixed(1)}%`);
+/** Key actions per 100 visits. Not a percentage: one visit can take several key actions. */
+const per100 = (n: number | null | undefined) => (n == null ? "–" : n.toFixed(1));
 const shortPage = (url: string) => url.replace(/^https?:\/\/[^/]+/, "") || "/";
 const day = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 const TYPE_LABEL: Record<string, string> = {
@@ -90,11 +92,11 @@ function toCsv(data: Bi, noEvents: boolean) {
   const q = (v: string | number | null) => `"${String(v ?? "").replace(/"/g, '""')}"`;
   const rows: (string | number | null)[][] = [
     ["Channels", data.from, data.to],
-    ["Channel", "Visits", "Visits before", "Engaged %", "Avg seconds", "Key actions", "Conversion %"],
+    ["Channel", "Visits", "Visits before", "Engaged %", "Avg seconds", "Key actions", "Key actions per 100 visits"],
     ...data.channels.map((c) => [c.label, c.sessions, c.sessions_before, c.engagement_rate, c.avg_seconds, noEvents ? null : c.conversions, noEvents ? null : c.conversion_rate]),
     [],
     ["Landing pages"],
-    ["Page", "Visits", "Engaged %", "Avg seconds", "Key actions", "Conversion %"],
+    ["Page", "Visits", "Engaged %", "Avg seconds", "Key actions", "Key actions per 100 visits"],
     ...data.pages.map((p) => [p.url, p.sessions, p.engagement_rate, p.avg_seconds, noEvents ? null : p.conversions, noEvents ? null : p.conversion_rate]),
     [],
     ["Keywords", data.keywords.from, data.keywords.to],
@@ -375,9 +377,15 @@ export function BusinessIntelligence({ client, from, to, channel, data, error, a
             />
             <Kpi
               label="Visits with a key action"
-              value={noEvents ? "–" : pct(t.conversion_rate)}
-              change={noEvents ? undefined : <Points now={t.conversion_rate} before={tb.conversion_rate} />}
-              note={noEvents ? "none chosen yet" : `${num(t.conversions)} key actions (${num(tb.conversions)} before)`}
+              value={noEvents ? "–" : pct(t.lead_rate)}
+              change={noEvents || t.lead_rate == null ? undefined : <Points now={t.lead_rate} before={tb.lead_rate} />}
+              note={
+                noEvents
+                  ? "none chosen yet"
+                  : t.lead_rate == null
+                    ? t.lead_rate_reason ?? "Google Analytics could not measure it for this range"
+                    : `${num(t.lead_sessions)} visits with one or more (${num(tb.lead_sessions)} before)`
+              }
             />
           </div>
 
@@ -504,7 +512,7 @@ export function BusinessIntelligence({ client, from, to, channel, data, error, a
                 <ol className="mt-3 space-y-2 text-sm">
                   <li className="rounded-lg bg-[var(--bg)] p-3"><div className="flex justify-between"><span>Site visits</span><span className="font-bold tabular-nums">{num(t.sessions)}</span></div><div className="text-xs text-[var(--text-secondary)]">{num(tb.sessions)} before</div></li>
                   <li className="rounded-lg bg-[var(--bg)] p-3"><div className="flex justify-between"><span>Engaged visits</span><span className="font-bold tabular-nums">{num(t.engaged)}</span></div><div className="text-xs text-[var(--text-secondary)]">{pct(t.engagement_rate)} of visits stayed 10 seconds, viewed 2 pages, or took a key action</div></li>
-                  <li className="rounded-lg bg-[var(--bg)] p-3"><div className="flex justify-between"><span>Key actions</span><span className="font-bold tabular-nums">{noEvents ? "–" : num(t.conversions)}</span></div><div className="text-xs text-[var(--text-secondary)]">{noEvents ? "none chosen yet" : `${pct(t.conversion_rate)} of visits`}</div></li>
+                  <li className="rounded-lg bg-[var(--bg)] p-3"><div className="flex justify-between"><span>Key actions</span><span className="font-bold tabular-nums">{noEvents ? "–" : num(t.conversions)}</span></div><div className="text-xs text-[var(--text-secondary)]">{noEvents ? "none chosen yet" : `${per100(t.conversion_rate)} per 100 visits`}</div></li>
                 </ol>
                 <p className="mt-3 text-xs text-[var(--text-tertiary)]">{data.has_engagement_time ? `On average a visit holds attention for ${duration(t.avg_seconds)}.` : "Engaged time per visit appears once Google Analytics has been pulled again."}</p>
               </div>
@@ -514,7 +522,7 @@ export function BusinessIntelligence({ client, from, to, channel, data, error, a
               <h3 className="px-5 pt-4 text-sm font-semibold">Engagement by channel</h3>
               <div className="overflow-x-auto">
                 <table className="mt-2 w-full text-sm">
-                  <thead><tr><th className={th}>Channel</th><th className={th}>Visits</th><th className={th}>Engaged</th><th className={th}>Time per visit</th><th className={th}>Key actions</th><th className={th}>Rate</th></tr></thead>
+                  <thead><tr><th className={th}>Channel</th><th className={th}>Visits</th><th className={th}>Engaged</th><th className={th}>Time per visit</th><th className={th}>Key actions</th><th className={th}>Per 100 visits</th></tr></thead>
                   <tbody>
                     {data.channels.map((c) => (
                       <tr key={c.channel} className="border-t border-[var(--border)]">
@@ -523,7 +531,7 @@ export function BusinessIntelligence({ client, from, to, channel, data, error, a
                         <td className={td}>{pct(c.engagement_rate)}</td>
                         <td className={td}>{duration(c.avg_seconds)}</td>
                         <td className={td}>{noEvents ? "–" : num(c.conversions)}</td>
-                        <td className={td}>{noEvents ? "–" : pct(c.conversion_rate)}</td>
+                        <td className={td}>{noEvents ? "–" : per100(c.conversion_rate)}</td>
                       </tr>
                     ))}
                   </tbody>

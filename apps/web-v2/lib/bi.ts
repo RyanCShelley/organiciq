@@ -47,7 +47,13 @@ export type BiTotals = {
   engagement_rate: number | null;
   avg_seconds: number | null;
   conversions: number;
+  /** Key actions per 100 visits: repeats count, so this is not a share of visits. */
   conversion_rate: number | null;
+  /** Visits with at least one key action ÷ visits, measured by GA4 for the exact range. */
+  lead_rate: number | null;
+  lead_sessions: number | null;
+  lead_rate_status: "measured" | "not_configured" | "unavailable" | string;
+  lead_rate_reason: string | null;
 };
 
 export type BiDay = { date: string; sessions: number; sessions_before: number; engaged: number; conversions: number; conversions_before: number };

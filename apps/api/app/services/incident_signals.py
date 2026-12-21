@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.decisions.incidents import IncidentSignals
 from app.models.client import Client
-from app.models.config import ConversionDefinition
+from app.services.lead_conversions import counted_events
 from app.models.crawl import FactCrawlPageSchema, FactCrawlPageSnapshot
 from app.models.ga4 import FactGa4Event
 from app.services.lead_exclusions import excluded_leads_since, not_excluded
@@ -65,14 +65,7 @@ def read_incident_signals(
     today = today or date.today()
 
     # ── Leads stopped ──
-    lead_events = [
-        d.event_name
-        for d in db.query(ConversionDefinition).filter(
-            ConversionDefinition.client_id == client.id,
-            ConversionDefinition.active.is_(True),
-            ConversionDefinition.conversion_type == "lead",
-        )
-    ]
+    lead_events = counted_events(db, client)
     days_since_last_lead: int | None = None
     prior_leads = 0.0
     excluded_count = 0.0

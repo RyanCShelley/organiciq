@@ -14,7 +14,8 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.models.client import Client
-from app.models.config import ConversionDefinition
+from app.services.lead_conversions import counted_event_labels
+from app.services.lead_exclusions import not_excluded
 from app.models.ga4 import FactGa4Event, FactGa4Traffic, OrganicChannel
 from app.models.seranking import FactSerRanking
 from app.services.monthly_review import parse_month, pct_change, previous_month
@@ -75,7 +76,7 @@ def traffic_mix(db: Session, client: Client, month: str) -> list[dict[str, Any]]
 
 def top_conversions(db: Session, client: Client, month: str) -> list[dict[str, Any]]:
     """The conversions people took most, by the name the team gave each: this month against last."""
-    defs = {d.event_name: d.conversion_name for d in db.query(ConversionDefinition).filter(ConversionDefinition.client_id == client.id, ConversionDefinition.active.is_(True), ConversionDefinition.conversion_type == "lead")}
+    defs = counted_event_labels(db, client)
     if not defs:
         return []
 
@@ -83,7 +84,7 @@ def top_conversions(db: Session, client: Client, month: str) -> list[dict[str, A
         out: dict[str, float] = {}
         rows = (
             db.query(FactGa4Event.event_name, func.coalesce(func.sum(FactGa4Event.event_count), 0))
-            .filter(FactGa4Event.client_id == client.id, FactGa4Event.date >= first, FactGa4Event.date <= last, FactGa4Event.event_name.in_(list(defs)))
+            .filter(FactGa4Event.client_id == client.id, FactGa4Event.date >= first, FactGa4Event.date <= last, FactGa4Event.event_name.in_(list(defs)), not_excluded(db, client.id))
             .group_by(FactGa4Event.event_name)
             .all()
         )

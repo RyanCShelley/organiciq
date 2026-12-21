@@ -384,12 +384,9 @@ def _freshness(watermarks: dict[str, DataWatermark]) -> list[dict[str, Any]]:
 
 
 def _lead_event_names(db: Session, client_id: UUID) -> list[str]:
-    from app.services import lead_conversions
+    from app.services.lead_conversions import counted_events
 
-    client = db.get(Client, client_id)
-    if client is not None:
-        return lead_conversions.active_conversion_events(db, client)
-    return lead_conversions.active_lead_events(db, client_id)
+    return counted_events(db, client_id)
 
 
 def _sum_leads(

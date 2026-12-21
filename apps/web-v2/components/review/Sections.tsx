@@ -330,9 +330,9 @@ export function LeadsCards({ review, cards }: { review: Review; cards: Scorecard
         />
       ) : (
         <StatCard
-          label="Conversion rate"
-          source="GA4"
-          value={`${num(review.conversion_rate.current, 2)}%`}
+          label="Lead rate"
+          source="GA4 · visits with a lead"
+          value={review.conversion_rate.current == null ? "–" : `${num(review.conversion_rate.current, 2)}%`}
           change={review.conversion_rate.change_pct}
           changeNote={review.conversion_rate.previous != null ? `vs ${prior} · was ${num(review.conversion_rate.previous, 2)}%` : undefined}
         />

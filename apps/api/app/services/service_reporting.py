@@ -9,7 +9,8 @@ from sqlalchemy import func
 from app.core.urls import normalize_path_prefix
 from app.models.client import Client
 from app.models.integration import Integration, IntegrationProvider
-from app.models.config import ConversionDefinition, OrganicChannel as Channel
+from app.models.config import OrganicChannel as Channel
+from app.services.lead_conversions import counted_events
 from app.models.ga4 import Ga4NativeChannelObservation as Observation
 from app.models.job import SyncJob, SyncJobStatus
 
@@ -98,8 +99,7 @@ def build_service_reporting(db, client, current_period, previous_period):
     settings = client.service_reporting
     if settings is None:
         return {"status": "not_configured", "rows": [], "headline_scope": "whole_site"}
-    names = [r[0] for r in db.query(ConversionDefinition.event_name).filter_by(
-        client_id=client.id, active=True, conversion_type="lead")]
+    names = counted_events(db, client)
     current, previous = (_window(db, client, period, names) for period in (current_period, previous_period))
     enabled = [key for key in SERVICE_CHANNELS if settings.get(key) is True]
 

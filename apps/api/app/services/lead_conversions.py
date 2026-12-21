@@ -75,6 +75,32 @@ def active_conversion_events(db: Session, client: Client) -> list[str]:
     return [ev for ev, ct in rows if (ct or "").lower() in LEAD_OR_CALL_TYPES]
 
 
+def counted_events(db: Session, client: Client | UUID) -> list[str]:
+    """THE lead events: what every lead count, lead rate and lead goal in the app uses.
+
+    Lead and call conversions; purchase types for ecommerce clients; both for clients that are both.
+    Engagement events never count. Sum them with `lead_exclusions.not_excluded` so test leads stay out.
+    """
+    if not isinstance(client, Client):
+        found = db.get(Client, client)
+        return active_conversion_events(db, found) if found is not None else active_lead_events(db, client)
+    return active_conversion_events(db, client)
+
+
+def counted_event_labels(db: Session, client: Client) -> dict[str, str]:
+    """`counted_events` with the name the team gave each, primary first."""
+    names = set(counted_events(db, client))
+    if not names:
+        return {}
+    rows = (
+        db.query(ConversionDefinition.event_name, ConversionDefinition.conversion_name)
+        .filter(ConversionDefinition.client_id == client.id, ConversionDefinition.active.is_(True), ConversionDefinition.event_name.in_(names))
+        .order_by(ConversionDefinition.is_primary.desc(), ConversionDefinition.conversion_name)
+        .all()
+    )
+    return {event: label for event, label in rows}
+
+
 def diff(db: Session, client_id: UUID, events: list[str]) -> dict[str, list[str]]:
     """What making `events` the client's counted conversions would add, remove and leave."""
     wanted = list(dict.fromkeys(name.strip() for name in events if name and name.strip()))
