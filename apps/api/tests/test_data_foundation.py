@@ -138,8 +138,8 @@ def test_complete_fetch_rejects_missing_metrics_before_touching_staging(db, clie
         report.append({"dimensionValues": [{"value": value} for value in dimensions],
             "metricValues": metrics})
         return report
-    traffic = rows(['20260930', '/service', 'google', 'cpc'], [{'value':'100'}, {'value':'50'}, {'value':'120'}, {'value':'50'}])
-    events = rows(['20260930', '/service', 'google', 'cpc', 'lead'], [{}])
+    traffic = rows(['20260930', '/service', 'google', 'cpc', 'Paid Search'], [{'value':'100'}, {'value':'50'}, {'value':'120'}, {'value':'50'}])
+    events = rows(['20260930', '/service', 'google', 'cpc', 'lead', 'Paid Search'], [{}])
     monkeypatch.setattr('app.ingestion.ga4.fetch._load_ga4_integration', lambda *args: SimpleNamespace(external_property_id='123'))
     monkeypatch.setattr('app.ingestion.ga4.fetch.access_token_for_client', lambda *args: 'test')
     source = Mock(side_effect=[traffic, events])

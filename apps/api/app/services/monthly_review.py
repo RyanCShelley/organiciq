@@ -23,12 +23,13 @@ from sqlalchemy.orm import Session
 
 from app.ingestion.ga4.client import run_report
 from app.ingestion.google_credentials import access_token_for_client, client_has_google_credentials
+from app.ingestion.channels import classify_channel
 from app.models.client import Client
+from app.models.config import ChannelRule, OrganicChannel
 from app.models.integration import Integration, IntegrationProvider
 from app.services.dashboard import build_dashboard
 
 _MONTH = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
-ORGANIC = "Organic Search"
 _REVENUE_CACHE: dict[tuple[str, str], tuple[float, dict]] = {}
 REVENUE_TTL_SECONDS = 600
 
@@ -89,10 +90,12 @@ def _month_revenue(db: Session, client: Client, integration: Integration, first:
         property_id=integration.external_property_id or "",
         start_date=first,
         end_date=last,
-        dimensions=["sessionDefaultChannelGroup"],
+        # Source and medium let the one organic definition split AI referrals out of GA4's Organic Search channel.
+        dimensions=["sessionDefaultChannelGroup", "sessionSource", "sessionMedium"],
         metrics=["purchaseRevenue", "transactions"],
-        limit=1000,
+        limit=10000,
     )
+    rules = db.query(ChannelRule).filter(ChannelRule.active.is_(True)).order_by(ChannelRule.priority.asc(), ChannelRule.id.asc()).all()
     total_revenue = organic_revenue = 0.0
     total_orders = organic_orders = 0.0
     for row in rows:
@@ -102,7 +105,8 @@ def _month_revenue(db: Session, client: Client, integration: Integration, first:
         revenue, orders = float(metrics[0].get("value") or 0), float(metrics[1].get("value") or 0)
         total_revenue += revenue
         total_orders += orders
-        if str(dims[0].get("value")) == ORGANIC:
+        group, source, medium = (str((dims[i] if i < len(dims) else {}).get("value") or "") for i in range(3))
+        if classify_channel(source, medium, rules, default_channel_group=group) == OrganicChannel.ORGANIC_SEARCH:
             organic_revenue += revenue
             organic_orders += orders
     return {

@@ -7,6 +7,7 @@ from datetime import date
 import pytest
 
 from app.models.integration import ConnectionStatus, Integration, IntegrationProvider
+from app.models.config import ChannelRule, OrganicChannel
 from app.services import monthly_review as mr
 from tests.conftest import client_header
 
@@ -131,8 +132,9 @@ def _ga4(db, client_a, monkeypatch, report):
     mr._REVENUE_CACHE.clear()
 
 
-def _row(channel, revenue, orders):
-    return {"dimensionValues": [{"value": channel}], "metricValues": [{"value": str(revenue)}, {"value": str(orders)}]}
+def _row(channel, revenue, orders, source="google", medium="organic"):
+    dims = [{"value": channel}, {"value": source}, {"value": medium}]
+    return {"dimensionValues": dims, "metricValues": [{"value": str(revenue)}, {"value": str(orders)}]}
 
 
 def test_revenue_splits_organic_from_the_rest_and_compares_months(db, client_a, monkeypatch):
@@ -151,6 +153,20 @@ def test_revenue_splits_organic_from_the_rest_and_compares_months(db, client_a, 
     assert out["organic_revenue"]["current"] == 2000.0 and out["organic_revenue"]["change_pct"] == 100.0
     assert out["orders"]["current"] == 100.0
     assert out["average_order_value"]["current"] == 110.0
+
+
+def test_organic_revenue_uses_the_one_organic_definition(db, client_a, monkeypatch):
+    db.add(ChannelRule(match_host_contains="chatgpt", channel=OrganicChannel.AI_REFERRAL, priority=10, active=True))
+
+    def report(**kw):
+        assert kw["dimensions"] == ["sessionDefaultChannelGroup", "sessionSource", "sessionMedium"]
+        return [_row("Organic Search", 2000, 20), _row("Organic Search", 300, 3, source="chatgpt.com", medium="referral"),
+                _row("Direct", 500, 5, source="(direct)", medium="(none)")]
+
+    _ga4(db, client_a, monkeypatch, report)
+    out = mr.revenue_for(db, client_a, "2026-09")
+    assert out["organic_revenue"]["current"] == 2000.0  # the AI referral is not organic search
+    assert out["revenue"]["current"] == 2800.0
 
 
 def test_a_revenue_failure_is_reported_and_not_cached(db, client_a, monkeypatch):

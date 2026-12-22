@@ -68,7 +68,7 @@ def publish_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
     # Stream only the columns used (not the raw JSON copy of every row) and compute the URL and channel once per
     # distinct value: 600,000 rows are a few thousand distinct landing pages and a handful of source/medium pairs.
     normalized_by_url: dict[str, tuple[str, bool]] = {}
-    channel_by_pair: dict[tuple[str | None, str | None], str] = {}
+    channel_by_pair: dict[tuple[str | None, str | None, str | None], str] = {}
 
     def locate(landing_page: str | None) -> tuple[str, bool]:
         raw_url = landing_page or ""
@@ -78,11 +78,13 @@ def publish_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
             hit = normalized_by_url[raw_url] = (normalized, url_in_scope(normalized, scope))
         return hit
 
-    def channel_of(source: str | None, medium: str | None) -> str:
-        pair = (source, medium)
-        if pair not in channel_by_pair:
-            channel_by_pair[pair] = classify_channel(source, medium, rules)
-        return channel_by_pair[pair]
+    def channel_of(source: str | None, medium: str | None, group: str | None) -> str:
+        """GA4's default channel group decides (AI referrals split out); source/medium rules only fill in rows
+        pulled before the channel group was requested."""
+        key = (source, medium, group)
+        if key not in channel_by_pair:
+            channel_by_pair[key] = classify_channel(source, medium, rules, default_channel_group=group)
+        return channel_by_pair[key]
 
     traffic_payloads: list[dict[str, Any]] = []
     traffic_count = 0
@@ -90,7 +92,7 @@ def publish_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
         db.query(
             StagingGa4Traffic.date, StagingGa4Traffic.landing_page, StagingGa4Traffic.session_source, StagingGa4Traffic.session_medium,
             StagingGa4Traffic.sessions, StagingGa4Traffic.active_users, StagingGa4Traffic.views, StagingGa4Traffic.engaged_sessions,
-            StagingGa4Traffic.engagement_seconds,
+            StagingGa4Traffic.engagement_seconds, StagingGa4Traffic.session_default_channel_group,
         )
         .filter(StagingGa4Traffic.job_id == job.id, StagingGa4Traffic.client_id == job.client_id, StagingGa4Traffic.report_basis == "legacy")
         .yield_per(STREAM_BATCH_SIZE)
@@ -109,7 +111,7 @@ def publish_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
                 "normalized_url": normalized,
                 "session_source": row.session_source or "",
                 "session_medium": row.session_medium or "",
-                "channel": channel_of(row.session_source, row.session_medium),
+                "channel": channel_of(row.session_source, row.session_medium, row.session_default_channel_group),
                 "sessions": row.sessions or Decimal(0),
                 "active_users": row.active_users or Decimal(0),
                 "views": row.views or Decimal(0),
@@ -123,7 +125,7 @@ def publish_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
     for row in (
         db.query(
             StagingGa4Event.date, StagingGa4Event.landing_page, StagingGa4Event.session_source, StagingGa4Event.session_medium,
-            StagingGa4Event.event_name, StagingGa4Event.event_count,
+            StagingGa4Event.event_name, StagingGa4Event.event_count, StagingGa4Event.session_default_channel_group,
         )
         .filter(StagingGa4Event.job_id == job.id, StagingGa4Event.client_id == job.client_id, StagingGa4Event.report_basis == "legacy")
         .yield_per(STREAM_BATCH_SIZE)
@@ -142,7 +144,7 @@ def publish_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
                 "normalized_url": normalized,
                 "session_source": row.session_source or "",
                 "session_medium": row.session_medium or "",
-                "channel": channel_of(row.session_source, row.session_medium),
+                "channel": channel_of(row.session_source, row.session_medium, row.session_default_channel_group),
                 "event_name": row.event_name,
                 "event_count": row.event_count or 0,
             }
