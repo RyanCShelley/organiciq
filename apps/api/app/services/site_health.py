@@ -20,6 +20,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.urls import is_pagination
+from app.ingestion.crawler.eligibility import expected_noindex, utility_page, validated_alias
+from app.ingestion.crawler.identity import request_key
 from app.models.client import Client
 from app.models.crawl import (
     CRAWL_SOURCE_FIRST_PARTY,
@@ -121,9 +123,38 @@ def _duplicate_groups(rows: list[Any], attr: str) -> tuple[list[dict[str, Any]],
     return groups, per_url_meta
 
 
+def _link_outcomes(snaps, checked, edges, broken, unresolved):
+    """Resolve observed hops only. A 301 with no observed destination is unknown."""
+    by_url = {s.normalized_url: s for s in checked}
+    exact = {request_key(s.raw_url): s.normalized_url for s in snaps}
+    outcomes = {}
+    redirects = {}
+    dns = defaultdict(set)
+    for _, target in edges:
+        if target in outcomes:
+            continue
+        url = target
+        seen = set()
+        while url in by_url and url not in seen:
+            seen.add(url)
+            page = by_url[url]
+            if not (300 <= page.status_code < 400):
+                outcomes[target] = url in broken
+                if outcomes[target] and target != url:
+                    redirects[target] = url
+                break
+            url = exact.get(request_key(page.redirect_url)) if page.redirect_url else None
+        else:
+            outcomes[target] = None
+            if url in unresolved:
+                dns[target].add(url)
+    return outcomes, redirects, dns
+
+
 def _seo_with_findings(db: Session, client: Client, crawl_date: date) -> tuple[dict[str, Any], dict[str, Any]]:
     snaps = (
         db.query(
+            FactCrawlPageSnapshot.raw_url, FactCrawlPageSnapshot.canonical_url, FactCrawlPageSnapshot.redirect_url,
             FactCrawlPageSnapshot.normalized_url, FactCrawlPageSnapshot.status_code, FactCrawlPageSnapshot.indexable, FactCrawlPageSnapshot.title,
             FactCrawlPageSnapshot.description, FactCrawlPageSnapshot.title_duplicate, FactCrawlPageSnapshot.description_duplicate,
             FactCrawlPageSnapshot.redirect_count, FactCrawlPageSnapshot.soft_404, FactCrawlPageSnapshot.blocked_by_robots,
@@ -139,7 +170,12 @@ def _seo_with_findings(db: Session, client: Client, crawl_date: date) -> tuple[d
     # Empty metadata represents an observed absence. Two nulls mean the parser never supplied facts.
     successful = [s for s in checked if 200 <= s.status_code < 300 and not s.soft_404]
     readable = [s for s in successful if s.title is not None or s.description is not None]
-    ok_pages = [s for s in readable if not is_pagination(s.normalized_url)]
+    by_url = {s.normalized_url: s for s in readable}
+    aliases = {u for u, s in by_url.items() if validated_alias(u, s.canonical_url, by_url)}
+    candidates = [s for s in readable if s.normalized_url not in aliases
+                  and not is_pagination(s.normalized_url) and not utility_page(s.normalized_url)]
+    index_checks = [s for s in candidates if s.indexable or not expected_noindex(s.normalized_url)]
+    ok_pages = [s for s in candidates if s.indexable]
     n_ok = len(ok_pages)
     checks: list[dict[str, Any]] = []
 
@@ -184,8 +220,8 @@ def _seo_with_findings(db: Session, client: Client, crawl_date: date) -> tuple[d
         duplicate_groups=desc_groups[:URLS_KEPT],
     ))
 
-    blocked = [s.normalized_url for s in ok_pages if not s.indexable]
-    checks.append(_check("indexation", "Pages open to search engines", 100 * (1 - share(len(blocked), n_ok)), len(blocked), n_ok, blocked,
+    blocked = [s.normalized_url for s in index_checks if not s.indexable]
+    checks.append(_check("indexation", "Pages open to search engines", 100 * (1 - share(len(blocked), len(index_checks))), len(blocked), len(index_checks), blocked,
                          f"{len(blocked)} pages answer normally but ask not to be indexed"))
     error_snaps = [s for s in checked if s.status_code >= 400 or s.soft_404]
     errors = [s.normalized_url for s in error_snaps]
@@ -196,13 +232,21 @@ def _seo_with_findings(db: Session, client: Client, crawl_date: date) -> tuple[d
     checks.append(_check("redirects", "Redirect chains", 100 * (1 - min(1.0, 10 * share(len(chains), total))), len(chains), total, chains,
                          f"{len(chains)} {'address passes' if len(chains) == 1 else 'addresses pass'} through more than one redirect"))
 
-    known = {s.normalized_url for s in checked}
     broken = set(errors)
     edges = {(a, b) for a, b in db.query(FactCrawlInternalLink.from_url, FactCrawlInternalLink.to_url).filter(
-        FactCrawlInternalLink.client_id == client.id, FactCrawlInternalLink.source == CRAWL_SOURCE_FIRST_PARTY)}
-    tested = sum(b in known for _, b in edges)
+        FactCrawlInternalLink.client_id == client.id, FactCrawlInternalLink.source == CRAWL_SOURCE_FIRST_PARTY) if a != b}
+    unresolved = {u for (record,) in db.query(FactCrawlPageIssue.raw).filter(
+        FactCrawlPageIssue.client_id == client.id, FactCrawlPageIssue.source == CRAWL_SOURCE_FIRST_PARTY,
+        FactCrawlPageIssue.issue_code == "dns_unresolved",
+    ) for u in record.get("urls", [])}
+    outcomes, destinations, dns = _link_outcomes(snaps, checked, edges, broken, unresolved)
+    tested = sum(outcomes[b] is not None for _, b in edges)
     unknown = len(edges) - tested
-    broken_edges = [(a, b) for a, b in edges if b in broken]
+    broken_edges = [(a, b) for a, b in edges if outcomes[b]]
+    dns_by_source = defaultdict(set)
+    for a, b in edges:
+        if b in dns:
+            dns_by_source[a].update(dns[b])
     broken_targets = sorted({b for _, b in broken_edges})
     broken_by_from: dict[str, set[str]] = defaultdict(set)
     for from_u, to_u in broken_edges:
@@ -262,6 +306,8 @@ def _seo_with_findings(db: Session, client: Client, crawl_date: date) -> tuple[d
         "errors": [(s.normalized_url, s.status_code, bool(s.soft_404)) for s in error_snaps],
         "redirects": [(s.normalized_url, s.redirect_count) for s in chain_snaps],
         "links": {u: sorted(targets) for u, targets in broken_by_from.items()},
+        "link_destinations": destinations,
+        "dns": {u: sorted(targets) for u, targets in dns_by_source.items()},
         "schema": missing,
         "site_files": site_codes,
     }
@@ -409,6 +455,7 @@ def _seo_issue(
     soft_404: bool = False,
     redirect_count: int | None = None,
     broken_targets: list[str] | None = None,
+    destinations: dict[str, str] | None = None,
     legacy_links: bool = False,
 ) -> dict[str, Any]:
     resolved_label = label or _SEO_LABELS.get(key, key)
@@ -449,8 +496,8 @@ def _seo_issue(
         fix = "Write a unique meta description (140–155 characters) tailored specifically to this page's content."
     elif key == "indexation":
         severity = "high"
-        problem = "This page returns HTTP 200 OK but is marked non-indexable (noindex or canonicalized elsewhere)."
-        fix = "Remove the noindex directive or fix the canonical tag if this page should rank; otherwise remove internal links to it."
+        problem = "This page responds but is excluded from indexing. Confirm whether it should appear in search."
+        fix = "Check the robots directives. Change them only if the page is intended for search. Leave intentional exclusions in place."
     elif key == "errors":
         severity = "high"
         code = status_code or 0
@@ -481,7 +528,10 @@ def _seo_issue(
         severity = "medium"
         if broken_targets and not legacy_links:
             n = len(broken_targets)
-            preview = ", ".join(_path(u) for u in broken_targets[:3])
+            preview = ", ".join(
+                f"{u} → {destinations[u]}" if destinations and u in destinations else u
+                for u in broken_targets[:3]
+            )
             if n > 3:
                 preview += f" (+{n - 3} more)"
             problem = f"Links internally to {n} broken {'page' if n == 1 else 'pages'}: {preview}."
@@ -604,7 +654,14 @@ def _build_page_views(
     for url, redir_count in seo_findings.get("redirects", []):
         pages_issues[url].append(_seo_issue("redirects", label=seo_labels.get("redirects"), redirect_count=redir_count))
     for from_url, broken_targets in seo_findings.get("links", {}).items():
-        pages_issues[from_url].append(_seo_issue("links", label=seo_labels.get("links"), broken_targets=broken_targets))
+        pages_issues[from_url].append(_seo_issue("links", label=seo_labels.get("links"), broken_targets=broken_targets,
+                       destinations=seo_findings.get("link_destinations")))
+    for url, targets in seo_findings.get("dns", {}).items():
+        pages_issues[url].append({
+            "source": "seo", "key": "dns", "label": "Verify unresolved links", "severity": "medium",
+            "subject": None, "problem": "The crawler could not resolve the hostname for " + ", ".join(targets),
+            "fix": "Retry from another network. If the hostname is retired, replace the link with the verified live URL.",
+        })
     for url in seo_findings.get("schema", []):
         pages_issues[url].append(_seo_issue("schema", label=seo_labels.get("schema")))
     for code in seo_findings.get("site_files", []):

@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from email.utils import parsedate_to_datetime
 from urllib import robotparser
+from types import SimpleNamespace
 from urllib.parse import urldefrag, urljoin, urlsplit
 from xml.etree import ElementTree
 
@@ -24,7 +25,8 @@ import httpx
 from app.services.jobs import check_stop
 
 from app.core.urls import normalize_path_prefix, url_in_scope
-from app.ingestion.crawler.identity import crawl_key
+from app.ingestion.crawler.eligibility import validated_alias
+from app.ingestion.crawler.identity import crawl_key, request_key, snapshot_keys
 from app.ingestion.crawler.parse import ParsedPage, is_page_url, parse_page, search_robots_tag
 from app.ingestion.crawler.safe_http import PublicOnlyTransport
 
@@ -299,6 +301,7 @@ class CrawledPage:
     challenged_by: str | None = None
     #: The host answered a plain 401 or 403: it turned our reader away.
     refused_status: int | None = None
+    verified_alternate: bool = False
 
     @property
     def indexable(self) -> bool:
@@ -311,9 +314,26 @@ class CrawledPage:
         """
         if self.status_code is None or not (200 <= self.status_code < 300):
             return False
-        if self.blocked_by_robots:
+        if self.blocked_by_robots or self.verified_alternate:
             return False
         return not (self.parsed is not None and (self.parsed.meta_noindex or self.parsed.says_not_found))
+
+
+def classify_alternates(pages: list[CrawledPage]) -> None:
+    """Resolve canonical hints only after the complete set of responses is known."""
+    for p in pages:
+        p.verified_alternate = False
+    evidence = {
+        p.normalized_url: SimpleNamespace(
+            status_code=p.status_code, indexable=p.indexable, blocked_by_robots=p.blocked_by_robots,
+            soft_404=p.parsed.says_not_found, canonical_url=p.parsed.canonical_url,
+            title=p.parsed.title, description=p.parsed.description,
+        )
+        for p in pages if p.parsed
+    }
+    for p in pages:
+        if p.parsed and p.indexable:
+            p.verified_alternate = validated_alias(p.normalized_url, p.parsed.canonical_url, evidence)
 
 
 @dataclass
@@ -568,7 +588,7 @@ async def _load_sitemap_urls(
                 queue.append(value)
             else:
                 parts = urlsplit(value)
-                key = crawl_key(value)
+                key = request_key(value) if request_urls is not None else crawl_key(value)
                 if (
                     key and parts.scheme in ("http", "https")
                     and parts.hostname and parts.username is None
@@ -699,9 +719,22 @@ async def crawl_site(
 
         # Sitemap URLs are seeded alongside the root: a page nothing links to is
         # exactly the kind of page worth knowing about.
-        seeds = {crawl_key(base): base for base in roots}
+        seeds = {request_key(base): base for base in roots}
         for key in sorted(result.sitemap_urls):
             seeds.setdefault(key, request_urls[key])
+        # As before, a www/apex alias uses the origin supplied in the sitemap.
+        # Within that origin we check both slash spellings when both are linked.
+        sitemap_spellings = {crawl_key(key): key for key in result.sitemap_urls}
+
+        def link_key(target: str) -> str:
+            key = request_key(target)
+            if key in seeds:
+                return key
+            listed = sitemap_spellings.get(crawl_key(key))
+            if listed and urlsplit(request_urls[listed]).hostname != urlsplit(target).hostname:
+                return listed
+            return key
+
         queue = list(seeds.values())
         queued = set(seeds)
         inbound: dict[str, int] = {}
@@ -723,7 +756,8 @@ async def crawl_site(
                     url,
                     policy if respect_robots else None,
                     throttle,
-                    crawl_key(url) in expected_urls,
+                    request_key(url) in expected_urls,
+                    separate_slashes=True,
                     policies=policies if respect_robots else None,
                 )
 
@@ -731,7 +765,7 @@ async def crawl_site(
             check_stop()
             batch = queue[: min(page_limit - len(pages), max(1, concurrency))]
             del queue[: len(batch)]
-            batch = [u for u in batch if crawl_key(u) not in pages]
+            batch = [u for u in batch if request_key(u) not in pages]
             if not batch:
                 continue
 
@@ -745,7 +779,7 @@ async def crawl_site(
                 pages[page.normalized_url] = page
 
                 if page.redirect_url:
-                    target = crawl_key(page.redirect_url)
+                    target = request_key(page.redirect_url)
                     if (
                         target and _same_site(host, urlsplit(page.redirect_url).hostname or "")
                         and target != page.normalized_url
@@ -758,12 +792,14 @@ async def crawl_site(
                 if page.parsed is None or not 200 <= (page.status_code or 0) < 300:
                     continue
                 for link in page.parsed.internal_links:
-                    key = crawl_key(link.target)
+                    key = link_key(link.target)
                     if not key or not url_in_scope(key, scope) or not _same_site(host, urlsplit(key).hostname or ""):
                         continue
-                    # Links are deduped per page by absolute URL, but `/x` and
-                    # `/x/` normalize to one target — so merge again on the
-                    # normalized pair, which is the grain we store.
+                    # A page cannot supply its own inbound links. Tracking and
+                    # fragment variants also count as the same document.
+                    if key == page.normalized_url:
+                        continue
+                    # Merge tracking variants into one source-target pair.
                     edge_key = (page.normalized_url, key)
                     existing_edge = edges.get(edge_key)
                     if existing_edge is None:
@@ -789,6 +825,24 @@ async def crawl_site(
         if queue:
             result.hit_page_limit = True
 
+        # Include untested targets and declared canonicals. A slash spelling
+        # we never fetched cannot inherit a sibling URL's response.
+        canonical_keys = {
+            key: request_key(page.parsed.canonical_raw)
+            for key, page in pages.items() if page.parsed and page.parsed.canonical_raw
+        }
+        compact = snapshot_keys(queued | set(inbound) | set(canonical_keys.values()))
+        for key, page in pages.items():
+            page.normalized_url = compact[key]
+            if page.parsed and key in canonical_keys:
+                page.parsed.canonical_url = compact[canonical_keys[key]] or None
+        pages = {p.normalized_url: p for p in pages.values()}
+        for edge in edges.values():
+            edge.from_url = compact[edge.from_url]
+            edge.to_url = compact[edge.to_url]
+        inbound = {compact[key]: count for key, count in inbound.items()}
+        result.sitemap_urls = {compact[key]: stamp for key, stamp in result.sitemap_urls.items()}
+
         # Template links are decided once the whole crawl is in: a target linked
         # from most pages is navigation, whatever element it sits in.
         crawled = set(pages)
@@ -813,6 +867,7 @@ async def crawl_site(
             if not edge.is_template:
                 editorial[edge.to_url] = editorial.get(edge.to_url, 0) + 1
 
+        classify_alternates(list(pages.values()))
         result.search_blocked = {}
         for key, page in pages.items():
             if page.indexable:
@@ -934,6 +989,7 @@ async def _fetch_page(
     expected: bool = False,
     *,
     policies: _RobotsCache | None = None,
+    separate_slashes: bool = False,
 ) -> CrawledPage:
     """Fetch one page, under our own name only.
 
@@ -944,7 +1000,9 @@ async def _fetch_page(
     three-word error page. A refused page nothing vouches for keeps its
     status: /wp-admin answering 401 is the site working.
     """
-    page = await _fetch_page_once(client, url, robots, throttle, policies=policies)
+    page = await _fetch_page_once(
+        client, url, robots, throttle, policies=policies, separate_slashes=separate_slashes
+    )
     if page.refused_status is None:
         return page
 
@@ -970,8 +1028,10 @@ async def _fetch_page_once(
     throttle: Throttle | None,
     *,
     policies: _RobotsCache | None = None,
+    separate_slashes: bool = False,
 ) -> CrawledPage:
-    normalized = crawl_key(url)
+    key_for = request_key if separate_slashes else crawl_key
+    normalized = key_for(url)
 
     if robots is not None and not robots.can_fetch(USER_AGENT, url):
         return CrawledPage(
@@ -1137,18 +1197,16 @@ async def _fetch_page_once(
             # with missing metadata, schema, and conversion findings.
             return CrawledPage(
                 raw_url=url, normalized_url=normalized,
-                status_code=first_status if hops and crawl_key(current) != normalized else None,
+                status_code=first_status if hops and key_for(current) != normalized else None,
                 redirect_url=first_redirect, redirect_count=hops, blocked_by_robots=False,
                 fetch_error="could not parse HTML", parsed=None,
             )
 
     final_url = str(response.url)
-    # A redirect that lands on the same normalized URL is a slash, tracking or www
-    # variant — the two are one page, and the row has to describe the one that
-    # serves. Recording the 301 here is precisely the defect that started this:
-    # Search Console demand joins on the normalized key and would land on a row
-    # marked non-indexable for a page that returns 200.
-    cosmetic_redirect = hops > 0 and crawl_key(final_url) == normalized
+    # A one-page check can fold a slash redirect into the serving page. A site
+    # crawl checks each linked slash variant under its own request key. When
+    # both URLs still share a key (tracking or www), retain the serving status.
+    cosmetic_redirect = hops > 0 and key_for(final_url) == normalized
 
     return CrawledPage(
         raw_url=final_url if cosmetic_redirect else url,

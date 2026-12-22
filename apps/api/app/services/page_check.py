@@ -15,18 +15,20 @@ from __future__ import annotations
 import asyncio
 from dataclasses import asdict
 from datetime import date, datetime, timezone
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 import httpx
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.core.urls import normalize_path_prefix, normalize_url, url_in_scope
 from app.ingestion.crawler import fetch as crawler
+from app.ingestion.crawler.eligibility import expected_noindex, metadata_candidate, validated_alias
 from app.ingestion.crawler.fetch import BOT_NAME, SITEMAP_CANDIDATES, USER_AGENT, CrawledPage, RobotsUnreachable
-from app.ingestion.crawler.identity import crawl_key
+from app.ingestion.crawler.identity import crawl_key, request_key
 from app.ingestion.crawler.safe_http import PublicOnlyTransport
 from app.models.client import Client
 from app.models.crawl import CRAWL_SOURCE_FIRST_PARTY, FactCrawlInternalLink, FactCrawlPageSchema, FactCrawlPageSnapshot
@@ -85,10 +87,10 @@ async def _test_links(client: httpx.AsyncClient, policies: crawler._RobotsCache,
     A link robots.txt closes to our reader, one the host refuses by name, and one that does not answer in time are left
     untested: none of those says the page behind it is broken.
     """
-    me = crawl_key(own)
+    me = request_key(own)
     by_key = {}
     for target in targets:
-        key = crawl_key(target)
+        key = request_key(target)
         if key and key != me:
             by_key.setdefault(key, target.split("#", 1)[0])
     found = list(by_key.values())
@@ -97,13 +99,26 @@ async def _test_links(client: httpx.AsyncClient, policies: crawler._RobotsCache,
 
     async def one(target: str) -> None:
         async with gate:
-            robots = await policies.get(target)
-            if policies.unknown(target) or (robots is not None and not robots.can_fetch(BOT_NAME, target)):
-                return
+            current = target
+            visited = set()
             try:
-                async with client.stream("GET", target) as response:
-                    answers[target] = response.status_code
-            except httpx.HTTPError:
+                for _ in range(crawler.MAX_REDIRECT_HOPS + 1):
+                    parts = urlsplit(current)
+                    if current in visited or parts.scheme not in ("https", "http") or not crawler._same_site(urlsplit(own).hostname or "", parts.hostname or ""):
+                        return
+                    visited.add(current)
+                    robots = await policies.get(current)
+                    if policies.unknown(current) or (robots is not None and not robots.can_fetch(BOT_NAME, current)):
+                        return
+                    async with client.stream("GET", current) as response:
+                        if not 300 <= response.status_code < 400:
+                            if not crawler.challenge_reason(response.status_code, response.headers):
+                                answers[target] = response.status_code
+                            return
+                        if not response.headers.get("location"):
+                            return
+                        current = urljoin(current, response.headers["location"]).split("#", 1)[0]
+            except (httpx.HTTPError, httpx.InvalidURL, ValueError):
                 return
 
     try:
@@ -201,13 +216,38 @@ def _not_read_reason(read: dict[str, Any]) -> str | None:
     return None
 
 
-def _duplicates(db: Session, client: Client, url: str, column: Any, value: str) -> list[str]:
-    if not value.strip():
-        return []
-    rows = db.query(FactCrawlPageSnapshot.normalized_url).filter(
-        FactCrawlPageSnapshot.client_id == client.id, FactCrawlPageSnapshot.source == CRAWL_SOURCE_FIRST_PARTY, FactCrawlPageSnapshot.normalized_url != url,
-        FactCrawlPageSnapshot.indexable.is_(True), func.lower(func.trim(column)) == value.strip().lower()).limit(5)
-    return [u for (u,) in rows]
+def _metadata_peers(db: Session, client: Client, own: str, page: CrawledPage) -> tuple[bool, list]:
+    """Compare with eligible pages only, using the fresh read for this URL."""
+    parsed = page.parsed
+    assert parsed is not None
+    snapshot = FactCrawlPageSnapshot
+    canonical = parsed.canonical_url
+    matches = [
+        func.lower(func.trim(column)) == value.strip().lower()
+        for column, value in ((snapshot.title, parsed.title), (snapshot.description, parsed.description))
+        if value and value.strip()
+    ]
+    if not matches:
+        return False, []
+    pages = {
+        row.normalized_url: row for row in db.query(
+            snapshot.normalized_url, snapshot.indexable, snapshot.status_code, snapshot.canonical_url,
+            snapshot.soft_404, snapshot.blocked_by_robots, snapshot.title, snapshot.description,
+        ).filter(
+            snapshot.client_id == client.id, snapshot.source == CRAWL_SOURCE_FIRST_PARTY,
+            snapshot.normalized_url != own, snapshot.indexable.is_(True), or_(*matches),
+            snapshot.status_code == 200, snapshot.soft_404.is_(False), snapshot.blocked_by_robots.is_(False),
+        )
+    }
+    pages[own] = SimpleNamespace(
+        normalized_url=own, indexable=page.indexable, status_code=page.status_code, canonical_url=canonical,
+        soft_404=parsed.says_not_found, blocked_by_robots=page.blocked_by_robots,
+        title=parsed.title, description=parsed.description,
+    )
+    alias = page.indexable and validated_alias(own, canonical, pages)
+    peers = [row for url, row in pages.items() if url != own and metadata_candidate(url)
+             and not validated_alias(url, row.canonical_url, pages)]
+    return alias, peers
 
 
 def _page_checks(db: Session, client: Client, url: str, read: dict[str, Any], crawl_date: date | None) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any] | None, list[dict[str, Any]]]:
@@ -246,30 +286,45 @@ def _page_checks(db: Session, client: Client, url: str, read: dict[str, Any], cr
     title, description = (parsed.title or "").strip(), (parsed.description or "").strip()
     if parsed.says_not_found:
         checks.append(_check("seo", "soft_404", "Says not found", "problem", "The page answers normally but its text says it was not found.", "Return a real 404 for missing pages, or restore the content."))
-    if parsed.meta_noindex:
+    own = crawl_key(url)
+    alias, peers = _metadata_peers(db, client, own, page)
+    intentional = parsed.meta_noindex and expected_noindex(own)
+    skip_metadata = alias or intentional or not metadata_candidate(own)
+    if intentional:
+        checks.append(_check("seo", "indexation", "Open to search engines", "info",
+                             "This utility or archive page requests noindex. Confirm the intent before changing it.", value=False))
+    elif alias:
+        checks.append(_check("seo", "indexation", "Open to search engines", "info",
+                             "This address identifies another page as the preferred search result.", value=False))
+    elif parsed.meta_noindex:
         said = "; ".join(f"{s.get('source')}: {s.get('value')}" for s in parsed.robots_sources) or (parsed.robots or "noindex")
         checks.append(_check("seo", "indexation", "Open to search engines", "problem", f"The page asks not to be indexed ({said}).", "Remove the noindex if this page should show in search.", False))
     else:
         checks.append(_check("seo", "indexation", "Open to search engines", "clean", "Nothing on the page or in robots.txt keeps it out of search.", value=True))
 
-    own = crawl_key(url)
     if not parsed.canonical_url:
         checks.append(_check("seo", "canonical", "Canonical", "info", "The page has no canonical tag."))
     elif crawl_key(parsed.canonical_raw or parsed.canonical_url) == own:
         checks.append(_check("seo", "canonical", "Canonical", "clean", "The canonical tag points at this page.", value=parsed.canonical_raw or parsed.canonical_url))
+    elif alias:
+        checks.append(_check("seo", "canonical", "Canonical", "info",
+                             f"The preferred page was verified against {in_crawl_words}.", value=parsed.canonical_raw or parsed.canonical_url))
     else:
         checks.append(_check("seo", "canonical", "Canonical", "problem", f"The canonical tag points at another page: {parsed.canonical_raw or parsed.canonical_url}.",
                              "Point the canonical at this page, unless the other page is meant to rank in its place.", parsed.canonical_raw or parsed.canonical_url))
 
-    for key, label, text, column, missing_fix, shared_fix in (
-        ("title", "Page title", title, FactCrawlPageSnapshot.title, "Write a title of about 55 to 62 characters that names what the page is.", "Give this page a title of its own."),
-        ("description", "Meta description", description, FactCrawlPageSnapshot.description, "Write a description of 140 to 155 characters that says what the page offers.", "Give this page a description of its own."),
+    for key, label, text, missing_fix, shared_fix in (
+        ("title", "Page title", title, "Write a title of about 55 to 62 characters that names what the page is.", "Give this page a title of its own."),
+        ("description", "Meta description", description, "Write a description of 140 to 155 characters that says what the page offers.", "Give this page a description of its own."),
     ):
         noun = "title" if key == "title" else "meta description"
+        if skip_metadata:
+            checks.append(_check("seo", key, label, "info", "Metadata is not scored separately for this address.", value=text))
+            continue
         if not text:
             checks.append(_check("seo", key, label, "problem", f"The page has no {noun}.", missing_fix))
             continue
-        shared = _duplicates(db, client, own, column, text)
+        shared = [p.normalized_url for p in peers if (getattr(p, key) or "").strip().lower() == text.lower()]
         if shared:
             checks.append(_check("seo", key, label, "problem", f"The {noun} is also used by {shared[0]}" + (f" and {len(shared) - 1} more in {in_crawl_words}." if len(shared) > 1 else f" in {in_crawl_words}."), shared_fix, text))
         else:
@@ -282,6 +337,8 @@ def _page_checks(db: Session, client: Client, url: str, read: dict[str, Any], cr
     sitemap = read["sitemap"]
     if sitemap == "listed":
         checks.append(_check("seo", "sitemap", "In the sitemap", "clean", "The sitemap lists this page.", value=True))
+    elif sitemap == "not_listed" and skip_metadata:
+        checks.append(_check("seo", "sitemap", "In the sitemap", "info", "This address is omitted from the sitemap.", value=False))
     elif sitemap == "not_listed":
         checks.append(_check("seo", "sitemap", "In the sitemap", "problem", f"The sitemap lists {read['sitemap_count']:,} pages and this is not one of them.", "Add the page to the sitemap so search engines find it.", False))
     elif sitemap == "none":
@@ -358,20 +415,23 @@ def _page_checks(db: Session, client: Client, url: str, read: dict[str, Any], cr
 
     facts.update({
         "title": title, "description": description, "h1": (parsed.h1 or "").strip(), "word_count": parsed.word_count, "canonical_url": parsed.canonical_url,
-        "robots": parsed.robots, "indexable": page.indexable, "headings": len(parsed.sections), "questions": questions[:20], "links_out": len({link.target for link in parsed.internal_links}),
+        "robots": parsed.robots, "indexable": page.indexable and not alias, "headings": len(parsed.sections), "questions": questions[:20], "links_out": len({link.target for link in parsed.internal_links}),
         "conversion_elements": parsed.conversion_elements, "schema_types": audit["present"],
     })
     return checks, facts, schema, blocks
 
 
-def _inbound(db: Session, client: Client, url: str, crawl_date: date | None, in_crawl: bool) -> dict[str, Any]:
+def _inbound(db: Session, client: Client, url: str, crawl_date: date | None, in_crawl: bool, indexable: bool) -> dict[str, Any]:
     if crawl_date is None:
         return _check("seo", "inbound", "Links from other pages", "unknown", "The site has not been crawled, so which pages link here is not known.")
     total, editorial = db.query(func.count(), func.count().filter(FactCrawlInternalLink.is_template.is_(False))).filter(
-        FactCrawlInternalLink.client_id == client.id, FactCrawlInternalLink.source == CRAWL_SOURCE_FIRST_PARTY, FactCrawlInternalLink.to_url == url).one()
+        FactCrawlInternalLink.client_id == client.id, FactCrawlInternalLink.source == CRAWL_SOURCE_FIRST_PARTY, FactCrawlInternalLink.to_url == url,
+        FactCrawlInternalLink.from_url != url).one()
     if total:
         return _check("seo", "inbound", "Links from other pages", "info",
                       f"{total} page{'s' if total != 1 else ''} linked here in the crawl of {_day(crawl_date)} ({editorial} outside menus and footers). Links added since are not known until the next crawl.", value=total)
+    if in_crawl and (not indexable or not metadata_candidate(url)):
+        return _check("seo", "inbound", "Links from other pages", "info", "No other page linked here in the last crawl.", value=0)
     if in_crawl:
         return _check("seo", "inbound", "Links from other pages", "problem", f"No page linked here in the crawl of {_day(crawl_date)}. Links added since are not known until the next crawl.", "Link to this page from related pages.", 0)
     return _check("seo", "inbound", "Links from other pages", "unknown", f"No page linked here in the crawl of {_day(crawl_date)}, which did not find this page. Links added since are not known until the next crawl.")
@@ -439,7 +499,7 @@ def _scores(read: dict[str, Any], checks: list[dict[str, Any]], facts: dict[str,
     title, description = bool(facts.get("title")), bool(facts.get("description"))
     readable = facts["schema_types"]
     links = read.get("links")
-    lost = (40 if read["robots"] != "found" else 0) + (30 if read["sitemap"] in ("none", "not_listed") else 0)
+    lost = (40 if read["robots"] != "found" else 0) + (30 if state.get("sitemap") == "problem" else 0)
 
     def signal(key: str, label: str, weight: int, score: float | None, note: str) -> dict[str, Any]:
         return {"key": key, "label": label, "weight": weight, "score": None if score is None else round(score), "points": None if score is None else round(weight * score / 100, 1), "note": note}
@@ -450,15 +510,15 @@ def _scores(read: dict[str, Any], checks: list[dict[str, Any]], facts: dict[str,
 
     seo = [
         signal("errors", "Page answers", seo_w["errors"], 0 if "soft_404" in state else 100, "The page answers, and its text does not say it was not found."),
-        signal("indexation", "Open to search engines", seo_w["indexation"], mark.get(state.get("indexation")), "Nothing on the page or in robots.txt keeps it out of search."),
+        signal("indexation", "Open to search engines", seo_w["indexation"], mark.get(state.get("indexation")), "Whether this address should appear independently in search."),
         signal("links", "Internal links to broken pages", seo_w["links"],
                None if not links or not links["tested"] else 100 * (1 - min(1.0, 10 * len(links["broken"]) / links["tested"])),
                "The site audit's rule: every tenth of this page's links that is broken takes the whole signal."),
         signal("schema", "Structured data", seo_w["schema"], 100 if readable else 0, "The page carries structured data that can be read."),
         signal("site_files", "robots.txt and sitemap", seo_w["site_files"], 100 - lost, "40 off with no readable robots.txt, 30 off when no sitemap lists this page."),
-        signal("missing_titles", "Has a title", seo_w["missing_titles"], 100 if title else 0, ""),
+        signal("missing_titles", "Has a title", seo_w["missing_titles"], None if state.get("title") == "info" else 100 if title else 0, ""),
         signal("duplicate_titles", "Title not shared", seo_w["duplicate_titles"], shared(title, "title"), "Compared with the pages in the last site crawl."),
-        signal("missing_descriptions", "Has a meta description", seo_w["missing_descriptions"], 100 if description else 0, ""),
+        signal("missing_descriptions", "Has a meta description", seo_w["missing_descriptions"], None if state.get("description") == "info" else 100 if description else 0, ""),
         signal("duplicate_descriptions", "Description not shared", seo_w["duplicate_descriptions"], shared(description, "description"), "Compared with the pages in the last site crawl."),
         signal("redirects", "No redirect chain", seo_w["redirects"], mark.get(state.get("redirects")), ""),
     ]
@@ -493,7 +553,7 @@ def run(db: Session, client: Client, raw_url: str, who: str, *, transport: httpx
     blocks: list[dict[str, Any]] = []
     if reason is None:
         checks, facts, schema, blocks = _page_checks(db, client, own, read, crawl_date)
-        checks.append(_inbound(db, client, own, crawl_date, snap is not None))
+        checks.append(_inbound(db, client, own, crawl_date, snap is not None, bool(facts.get("indexable"))))
     status = facts.get("status_code") or 0
     if reason is not None:
         scores = _no_scores("The page was not read, so it has no score.")
