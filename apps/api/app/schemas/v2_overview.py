@@ -37,6 +37,11 @@ class ClientOverviewItemOut(BaseModel):
     avg_position: float | None = None
     avg_position_change: float | None = None
     impressions_change_pct: float | None = None
+    # Google figures above; Bing beside them. Goal progress below is Google + Bing.
+    bing_impressions: int | None = None
+    bing_clicks: int | None = None
+    bing_impressions_change_pct: float | None = None
+    bing_clicks_change_pct: float | None = None
     current_impressions_goal: int | None = None
     impressions_goal_progress_pct: float | None = None
     current_clicks_goal: int | None = None

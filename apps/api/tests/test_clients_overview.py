@@ -490,5 +490,26 @@ def test_overview_query_count_is_bounded_no_n_plus_1(client, db, tier, admin_use
 
     assert res.status_code == 200
     assert len(res.json()["clients"]) == 6
-    # 1 user lookup + 1 clients + 2 GSC + 2 GA4 + 1 conv_defs + 1 exclusions + 1 events + 1 watchlist = 10-11 queries
-    assert len(queries) <= 11, f"Expected <= 11 queries, got {len(queries)}: {queries}"
+    # 1 user lookup + 1 clients + 2 GSC + 2 GA4 + 1 conv_defs + 1 exclusions + 1 events + 1 watchlist + 1 Bing (every client) = 11-12 queries
+    assert len(queries) <= 12, f"Expected <= 12 queries, got {len(queries)}: {queries}"
+
+
+def test_bing_sits_beside_google_for_every_client_and_goals_count_both(client, db, client_a, admin_user):
+    """Impressions and clicks are Google's, with Google's change beside them; Bing has its own line for every client,
+    goal or not; goal progress is Google + Bing, the basis the goals are set on."""
+    from app.models.bing_stats import FactBingQueryStat
+
+    as_of = date(2026, 11, 30)
+    _add_gsc(db, client_a.id, as_of - timedelta(days=3), impressions=1000, clicks=50, avg_pos=5)
+    _add_gsc(db, client_a.id, as_of - timedelta(days=33), impressions=800, clicks=40, avg_pos=6)
+    for week, imp, clk in ((date(2026, 11, 9), 300, 12), (date(2026, 10, 12), 200, 8)):
+        db.add(FactBingQueryStat(client_id=client_a.id, week_start=week, query="q", query_key="q", impressions=imp, clicks=clk))
+    db.commit()
+
+    row = next(r for r in client.get(f"/v2/clients/overview?as_of={as_of.isoformat()}", headers=auth_header(admin_user.email)).json()["clients"]
+               if r["slug"] == client_a.slug)
+    assert row["impressions"] == 1000 and row["impressions_change_pct"] == 25.0  # Google against Google
+    assert row["clicks"] == 50
+    assert row["bing_impressions"] == 300 and row["bing_clicks"] == 12 and row["bing_impressions_change_pct"] == 50.0
+    if row["current_impressions_goal"]:
+        assert row["impressions_goal_progress_pct"] == round(1300 / row["current_impressions_goal"] * 100, 1)
