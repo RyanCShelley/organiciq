@@ -11,13 +11,16 @@ from app.models.watch_target import WatchTarget
 from app.services.crawl_source import active_crawl_source
 from app.services.keyword_matcher import DEFAULT_MARGIN, suggestions_for
 from app.services.page_ownership import PageIndex, choose
+from app.services.rank_engine import on_primary
 from app.services.watchlist import item_key
 
 
 def evaluate(db, client, *, today=None):
     """Read-only decisions, including confirmed terms for counterfactual QA."""
     today = today or date.today()
-    tracked = db.query(FactSerKeyword).filter_by(client_id=client.id, is_tracked=True).all()
+    # One engine: each keyword is stored once per engine, and Google desktop and Bing rankings would both vote on its page.
+    tracked = (db.query(FactSerKeyword).filter_by(client_id=client.id, is_tracked=True)
+               .filter(on_primary(db, client.id, FactSerKeyword.site_engine_id)).all())
     by_term = defaultdict(list)
     cohort = {}
     for row in tracked:

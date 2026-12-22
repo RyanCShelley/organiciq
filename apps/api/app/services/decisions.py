@@ -87,6 +87,7 @@ def keyword_page_map_view(db, client_id, *, period=None):
     from app.models.seranking import FactSerKeyword, FactSerKeywordMetric
     from app.services.crawl_source import active_crawl_source
     from app.services.query_pages import pages_for_queries, rank_position
+    from app.services.rank_engine import on_primary
 
     if period is None:
         today = date.today()
@@ -105,7 +106,11 @@ def keyword_page_map_view(db, client_id, *, period=None):
         .all()
     }
     tracked_rows = (
-        db.query(FactSerKeyword).filter(FactSerKeyword.client_id == client_id).all()
+        # One engine: a project tracked on Google and Bing stores each keyword once per engine, and the map
+        # would list the term twice with whichever engine's position came last.
+        db.query(FactSerKeyword)
+        .filter(FactSerKeyword.client_id == client_id, on_primary(db, client_id, FactSerKeyword.site_engine_id))
+        .all()
     )
     # Only the tracked terms are ever looked up below, so only those are asked
     # for. This summarised every query the site has ever shown.

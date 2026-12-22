@@ -24,7 +24,6 @@ from app.ingestion.ga4.fetch import _dim, _metric, _parse_ga4_date
 from app.ingestion.ga4.lead_sessions import fetch_lead_session_measurement
 from app.ingestion.google_credentials import access_token_for_client
 from app.models.client import Client, WORKED_STATUSES
-from app.models.config import ConversionDefinition
 from app.models.ga4 import FactGa4Event, FactGa4Traffic
 from app.models.integration import Integration, IntegrationProvider
 
@@ -103,8 +102,13 @@ def reconcile_client(db, client, start, end, *, include_lead_sessions=False):
             raise ValueError("Source report completeness was not verified")
     traffic = _source_observations(reports["traffic_extract"], client, start, end)
     events = _source_observations(reports["event_extract"], client, start, end, events=True)
-    lead_names = sorted({row[0] for row in db.query(ConversionDefinition.event_name).filter_by(
-        client_id=client.id, active=True, conversion_type="lead").all()})
+    # The one lead definition (lead/call; purchases for ecommerce; both for "both"; never engagement).
+    from app.ingestion.ga4.fetch import lead_events_to_measure
+    from app.services.lead_conversions import counted_events
+
+    lead_names = sorted(set(counted_events(db, client)))
+    # Visits with a lead are stored for these: the lead events less any a test-lead rule removes outright.
+    measured_names = lead_events_to_measure(db, client)
     stored_traffic = db.query(FactGa4Traffic).filter(FactGa4Traffic.client_id == client.id,
         FactGa4Traffic.date >= start, FactGa4Traffic.date <= end).all()
     stored_events = db.query(FactGa4Event).filter(FactGa4Event.client_id == client.id,
@@ -136,7 +140,7 @@ def reconcile_client(db, client, start, end, *, include_lead_sessions=False):
     if include_lead_sessions:
         result["session_lead_measurement"] = fetch_lead_session_measurement(
             access_token=token, property_id=integration.external_property_id,
-            start_date=start, end_date=end, lead_events=lead_names, path_prefix=client.path_prefix,
+            start_date=start, end_date=end, lead_events=measured_names, path_prefix=client.path_prefix,
         )
     return result
 

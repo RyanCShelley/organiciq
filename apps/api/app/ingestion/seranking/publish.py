@@ -12,6 +12,8 @@ from app.models.job import SyncJob
 from app.models.seranking import (
     FactSerCompetitor,
     FactSerKeyword,
+    FactSerOwnVisibility,
+    OWN_SITE_COMPETITOR_ID,
     FactSerRanking,
     FactSerSiteSummary,
     StagingSerCompetitor,
@@ -155,8 +157,20 @@ def publish_seranking_search(db: Session, job: SyncJob) -> tuple[int, int, int, 
         )
 
     competitor_payloads: list[dict[str, Any]] = []
+    own_payloads: dict[tuple[str, Any], dict[str, Any]] = {}
     for row in competitors:
         if not row.competitor_id:
+            continue
+        if row.competitor_id == OWN_SITE_COMPETITOR_ID:
+            # The client's own site, read from the competitors' payload: kept per engine and date, apart from them.
+            if row.metric_date is not None and row.visibility is not None and row.site_engine_id:
+                own_payloads[(row.site_engine_id, row.metric_date)] = {
+                    "client_id": job.client_id,
+                    "site_engine_id": row.site_engine_id,
+                    "metric_date": row.metric_date,
+                    "domain": row.url,
+                    "visibility": row.visibility,
+                }
             continue
         competitor_payloads.append(
             {
@@ -235,6 +249,14 @@ def publish_seranking_search(db: Session, job: SyncJob) -> tuple[int, int, int, 
                 "visibility": stmt.excluded.visibility,
                 "metric_date": stmt.excluded.metric_date,
             },
+        )
+        db.execute(stmt)
+
+    if own_payloads:
+        stmt = insert(FactSerOwnVisibility).values(list(own_payloads.values()))
+        stmt = stmt.on_conflict_do_update(
+            constraint="uq_facts_ser_own_visibility_grain",
+            set_={"domain": stmt.excluded.domain, "visibility": stmt.excluded.visibility},
         )
         db.execute(stmt)
 

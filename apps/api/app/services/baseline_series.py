@@ -735,10 +735,12 @@ def series_from_ga4(
 
     notes: list[str] = []
     same_events = set(names) == set(lead_conversions.counted_events(db, client))
-    visits_with_lead = lead_rate.grouped(db, client.id, start, through, month_col) if same_events else {}
+    # While the stored history is re-pulled for new lead events its rows still hold the old ones.
+    stored = same_events and not lead_rate.remeasuring(db, client.id)
+    visits_with_lead = lead_rate.grouped(db, client.id, start, through, month_col) if stored else {}
     live: dict[str, int] | None = None
-    if not same_events:
-        # Events other than the saved ones: ask GA4 for their visits with a lead, month by month.
+    if not stored:
+        # Events other than the stored ones: ask GA4 for their visits with a lead, month by month.
         live = _live_monthly_lead_sessions(db, client, names, start, through)
         if live is None:
             notes.append(
@@ -772,13 +774,53 @@ def _live_monthly_lead_sessions(db: Any, client: Any, names: list[str], start: d
     integration = db.query(Integration).filter_by(client_id=client.id, provider=IntegrationProvider.GA4).one_or_none()
     if not integration or not integration.external_property_id or not client_has_google_credentials(db, client.id):
         return None
+    # Test-lead rules, as the stored rates apply them (services/lead_rate). A rule naming only an event
+    # drops that event from the request. Rules on a page, source or dates zero the visits with a lead on the
+    # rows they cover, so those are asked for at the stored grain (day, landing page, source) and filtered here.
+    # A rule that names an event and also a page/source/date can't be told apart in a sessions report: as in
+    # the stored rates, its other conditions decide.
+    from app.core.urls import normalize_landing_page
+    from app.models.config import LeadExclusion
+
+    rules = db.query(LeadExclusion).filter(LeadExclusion.client_id == client.id).all()
+    event_only = {r.event_name for r in rules if r.event_name and not (r.url_pattern or r.session_source or r.date_from or r.date_to)}
+    row_rules = [r for r in rules if r.url_pattern or r.session_source or r.date_from or r.date_to]
+    names = [name for name in names if name not in event_only]
+    if not names:
+        return {}
     try:
-        return lead_sessions.fetch_monthly_lead_sessions(
-            access_token=access_token_for_client(db, client.id), property_id=integration.external_property_id,
-            start_date=start, end_date=end, lead_events=names, path_prefix=client.path_prefix,
-        )
+        args = dict(access_token=access_token_for_client(db, client.id), property_id=integration.external_property_id,
+            start_date=start, end_date=end, lead_events=names, path_prefix=client.path_prefix)
+        if not row_rules:
+            return lead_sessions.fetch_monthly_lead_sessions(**args)
+        out: dict[str, int] = {}
+        urls: dict[str, str] = {}
+        for day, landing_page, source, visits in lead_sessions.fetch_lead_session_rows(**args):
+            url = urls.get(landing_page)
+            if url is None:
+                url = urls[landing_page] = normalize_landing_page(landing_page, client.domain)
+            if any(_rule_covers(r, day, url, source) for r in row_rules):
+                continue
+            key = f"{day.year:04d}-{day.month:02d}"
+            out[key] = out.get(key, 0) + visits
+        return out
     except Exception:  # noqa: BLE001 - unmeasured, never a made-up zero
         return None
+
+
+def _rule_covers(rule: Any, day: date, url: str, source: str) -> bool:
+    """services/lead_rate._rule_clause, for one row in Python."""
+    if rule.url_pattern:
+        pattern = rule.url_pattern.strip()
+        if not (url.startswith(pattern[:-1]) if pattern.endswith("*") else url == pattern):
+            return False
+    if rule.session_source and (source or "") != rule.session_source:
+        return False
+    if rule.date_from and day < rule.date_from:
+        return False
+    if rule.date_to and day > rule.date_to:
+        return False
+    return True
 
 
 def plan_for_client(db: Any, client: Any) -> growth_calculator.PlanKey:
@@ -825,6 +867,7 @@ def build_result(
     monthly_gsc_impressions = None
     monthly_gsc_clicks = None
     ai_visibility_pct = None
+    bing_reference = None
     try:
         from app.services import baseline_pillars
 
@@ -834,15 +877,17 @@ def build_result(
         vis = snap.get("visibility") or {}
         gsc = vis.get("gsc") or {}
         bing = vis.get("bing") or {}
+        # Search Console only: Google and Bing are never added together. The
+        # visibility goals this projects are Search Console goals; Bing is kept
+        # beside them as its own reference.
         gsc_impr = (gsc.get("impressions") or {}).get("avg_30d") or 0.0
-        bing_impr = (bing.get("impressions") or {}).get("avg_30d") or 0.0
-        combined_impr = round(float(gsc_impr) + float(bing_impr), 2)
-        monthly_gsc_impressions = combined_impr if combined_impr > 0 else None
-
+        monthly_gsc_impressions = round(float(gsc_impr), 2) if gsc_impr else None
         gsc_clicks = (gsc.get("clicks") or {}).get("avg_30d") or 0.0
-        bing_clicks = (bing.get("clicks") or {}).get("avg_30d") or 0.0
-        combined_clicks = round(float(gsc_clicks) + float(bing_clicks), 2)
-        monthly_gsc_clicks = combined_clicks if combined_clicks > 0 else None
+        monthly_gsc_clicks = round(float(gsc_clicks), 2) if gsc_clicks else None
+        bing_reference = {
+            "monthly_impressions": (bing.get("impressions") or {}).get("avg_30d"),
+            "monthly_clicks": (bing.get("clicks") or {}).get("avg_30d"),
+        }
 
         ai_visibility_pct = (vis.get("llm") or {}).get("visibility_rate_pct")
     except Exception:
@@ -859,6 +904,8 @@ def build_result(
         ai_visibility_pct=ai_visibility_pct,
     )
     result["source"] = {"type": "ga4", "lead_events": info["lead_events"], "notes": info["notes"]}
+    # Bing on its own, for reference only: it never feeds the Search Console goals.
+    result["bing_reference"] = bing_reference
     return result
 
 

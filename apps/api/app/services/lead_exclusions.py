@@ -15,38 +15,39 @@ from app.models.config import LeadExclusion
 from app.models.ga4 import FactGa4Event
 
 
-def _rule_clause(rule: LeadExclusion):
+def _rule_clause(rule: LeadExclusion, model=FactGa4Event):
     parts = []
     if rule.url_pattern:
         pattern = rule.url_pattern.strip()
         if pattern.endswith("*"):
-            parts.append(FactGa4Event.normalized_url.startswith(pattern[:-1], autoescape=True))
+            parts.append(model.normalized_url.startswith(pattern[:-1], autoescape=True))
         else:
-            parts.append(FactGa4Event.normalized_url == pattern)
+            parts.append(model.normalized_url == pattern)
     if rule.event_name:
-        parts.append(FactGa4Event.event_name == rule.event_name)
+        parts.append(model.event_name == rule.event_name)
     if rule.session_source:
-        parts.append(FactGa4Event.session_source == rule.session_source)
+        parts.append(model.session_source == rule.session_source)
     if rule.date_from:
-        parts.append(FactGa4Event.date >= rule.date_from)
+        parts.append(model.date >= rule.date_from)
     if rule.date_to:
-        parts.append(FactGa4Event.date <= rule.date_to)
+        parts.append(model.date <= rule.date_to)
     return and_(*parts) if parts else None
 
 
-def excluded_clause(db: Session, client_id: UUID):
-    """True for events that a rule marks as test leads (None if no rules)."""
+def excluded_clause(db: Session, client_id: UUID, model=FactGa4Event):
+    """True for events that a rule marks as test leads (None if no rules). `model` is FactGa4Event or
+    Ga4NativeChannelObservation: both carry the page, event, source and date a rule can name."""
     clauses = [
         c
-        for c in (_rule_clause(r) for r in db.query(LeadExclusion).filter(LeadExclusion.client_id == client_id))
+        for c in (_rule_clause(r, model) for r in db.query(LeadExclusion).filter(LeadExclusion.client_id == client_id))
         if c is not None
     ]
     return or_(*clauses) if clauses else None
 
 
-def not_excluded(db: Session, client_id: UUID):
+def not_excluded(db: Session, client_id: UUID, model=FactGa4Event):
     """Filter clause that keeps real leads only."""
-    clause = excluded_clause(db, client_id)
+    clause = excluded_clause(db, client_id, model)
     return true() if clause is None else not_(clause)
 
 

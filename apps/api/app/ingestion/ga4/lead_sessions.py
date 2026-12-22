@@ -113,3 +113,33 @@ def fetch_monthly_lead_sessions(
             raise ValueError("Monthly lead-session report row is malformed")
         out[f"{month[:4]}-{month[4:]}"] = int(Decimal(values[0].get("value") or "0"))
     return out
+
+
+def fetch_lead_session_rows(
+    *, access_token: str, property_id: str, start_date: date, end_date: date,
+    lead_events: list[str], path_prefix: str | None = None,
+) -> list[tuple[date, str, str, int]]:
+    """Visits with at least one of `lead_events` per (day, landing page, source): the grain the sync stores, so
+    test-lead rules on a page, source or dates can be applied exactly as stored rates apply them."""
+    names = sorted(set(name for name in lead_events if name))
+    if not names:
+        return []
+    scope = _scope_filter(path_prefix)
+    selected = {"filter": {"fieldName": "eventName", "inListFilter": {"values": names, "caseSensitive": True}}}
+    rows = run_report(
+        access_token=access_token, property_id=property_id, start_date=start_date, end_date=end_date,
+        dimensions=["date", "landingPage", "sessionSource"], metrics=["sessions"],
+        dimension_filter={"andGroup": {"expressions": [scope, selected]}} if scope else selected,
+        timeout_seconds=60.0, max_attempts=2,
+    )
+    if not getattr(rows, "complete", False):
+        raise ValueError("Lead-session report completeness was not verified")
+    out: list[tuple[date, str, str, int]] = []
+    for row in rows:
+        dims = [(d or {}).get("value") or "" for d in (row.get("dimensionValues") or [])]
+        values = row.get("metricValues") or []
+        if len(dims) != 3 or len(dims[0]) != 8 or len(values) != 1:
+            raise ValueError("Lead-session report row is malformed")
+        day = date(int(dims[0][:4]), int(dims[0][4:6]), int(dims[0][6:]))
+        out.append((day, dims[1], dims[2], int(Decimal(values[0].get("value") or "0"))))
+    return out

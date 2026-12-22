@@ -9,7 +9,9 @@ from app.models.job import DataWatermark, ValidationStatus
 from app.models.seranking import (
     FactSerCompetitor,
     FactSerKeyword,
+    FactSerOwnVisibility,
     FactSerSiteSummary,
+    SerSiteEngine,
 )
 from app.services.dashboard import (
     build_dashboard,
@@ -371,48 +373,87 @@ def test_dashboard_respects_watermark_cutoff(db, client, client_a, admin_user):
     assert payload["traffic"]["ga4_sessions"]["current"] == 0.0
 
 
-def test_dashboard_uses_site_summary_visibility(db, client_a):
+def test_site_visibility_is_the_own_score_from_the_competitor_payload(db, client_a):
+    """The headline is the client's own score, scored like its competitors'; the project summary is a different number."""
     end = date.today()
-    start = end
+    start = end - timedelta(days=1)
     _watermark(db, client_a.id, "se_ranking_search", end)
-    db.add(
-        FactSerSiteSummary(
-            id=uuid4(),
-            client_id=client_a.id,
-            metric_date=end,
-            visibility=Decimal("19"),
-            visibility_percent=Decimal("0.08"),
-        )
-    )
+    db.add(FactSerSiteSummary(id=uuid4(), client_id=client_a.id, metric_date=end, visibility=Decimal("19"), visibility_percent=Decimal("0.08")))
+    db.add_all([
+        FactSerOwnVisibility(client_id=client_a.id, site_engine_id="1315387", metric_date=end - timedelta(days=1), visibility=Decimal("11.5")),
+        FactSerOwnVisibility(client_id=client_a.id, site_engine_id="1315387", metric_date=end, visibility=Decimal("12.5")),
+    ])
     db.commit()
 
-    payload = build_dashboard(db, client_a, start, end)
-    assert payload["visibility"]["search"]["search_visibility"]["current"] == 0.08
-    assert payload["visibility"]["search"]["search_visibility_source"] == "site_summary"
+    search = build_dashboard(db, client_a, start, end)["visibility"]["search"]
+    assert search["search_visibility"]["current"] == 12.5
+    assert search["search_visibility_source"] == "se_ranking_competitor_metrics"
+    # The sparkline is the same reading day by day, not the project summary.
+    assert search["search_visibility"]["series"] == [11.5, 12.5]
 
 
-def test_search_sov_from_competitor_visibility(db, client_a):
+def test_three_average_positions_are_kept_apart(db, client_a):
+    """Search Console (impression-weighted), the rank tracker (named engine) and Bing each get their own figure and
+    sparkline; none stands in for another."""
+    from app.models.bing_stats import FactBingQueryStat
+    from app.models.seranking import FactSerRanking
+
+    end = date.today() - timedelta(days=3)
+    start = end - timedelta(days=1)
+    for source in ("se_ranking_search", "gsc_pages"):
+        _watermark(db, client_a.id, source, end)
+    db.add(SerSiteEngine(client_id=client_a.id, site_engine_id="1", name="Google USA", keyword_count=2))
+    for term, positions in {"alpha": (4, 2), "beta": (101, 101)}.items():
+        db.add(FactSerKeyword(client_id=client_a.id, site_engine_id="1", keyword_id=term, keyword=term, is_tracked=True))
+        for day, pos in zip((start, end), positions):
+            db.add(FactSerRanking(client_id=client_a.id, site_engine_id="1", keyword_id=term, keyword=term, date=day, position=pos))
+    # Google: 100 impressions at 2 one day, 900 at 12 the next -> 11 weighted (a plain mean of the days would be 7).
+    db.add(FactGscDaily(client_id=client_a.id, date=start, impressions=100, clicks=1, ctr=0, average_position=Decimal("2")))
+    db.add(FactGscDaily(client_id=client_a.id, date=end, impressions=900, clicks=1, ctr=0, average_position=Decimal("12")))
+    db.add(FactBingQueryStat(client_id=client_a.id, week_start=start, query="a", query_key="a", impressions=30, clicks=0, avg_impression_position=Decimal("3")))
+    db.add(FactBingQueryStat(client_id=client_a.id, week_start=start, query="b", query_key="b", impressions=10, clicks=0, avg_impression_position=Decimal("7")))
+    db.commit()
+
+    search = build_dashboard(db, client_a, start, end)["visibility"]["search"]
+    assert "average_position" not in search
+    assert search["gsc_average_position"]["current"] == 11.0
+    assert search["gsc_average_position"]["series"] == [2.0, 12.0]
+    # 101 is "not ranking": only alpha counts, at 2 on the newest day; the sparkline is the same mean day by day.
+    assert search["tracked_average_position"]["current"] == 2.0
+    assert search["tracked_average_position"]["series"] == [4.0, 2.0]
+    assert search["tracked_position_engine"]["name"] == "Google USA"
+    assert search["bing_average_position"]["current"] == 4.0
+    assert search["bing_average_position"]["series"] == [4.0, 4.0]
+
+
+def test_site_visibility_is_unknown_until_the_own_score_is_recorded(db, client_a):
+    end = date.today()
+    _watermark(db, client_a.id, "se_ranking_search", end)
+    db.add(FactSerSiteSummary(id=uuid4(), client_id=client_a.id, metric_date=end, visibility_percent=Decimal("0.08")))
+    db.commit()
+
+    search = build_dashboard(db, client_a, end, end)["visibility"]["search"]
+    assert search["search_visibility"]["current"] is None
+    assert search["search_visibility"]["series"] == []
+    assert search["search_visibility_source"] is None
+    assert search["search_sov"]["current"] is None
+
+
+def test_search_sov_compares_like_for_like(db, client_a):
+    """Own score and competitors' from one payload and engine: 10 against 16.26 + 57.01 + 46.85 + 0 + 0.59."""
     end = date.today()
     start = end
     period = (start, end)
     _watermark(db, client_a.id, "se_ranking_search", end)
 
-    db.add(
-        FactSerSiteSummary(
-            id=uuid4(),
-            client_id=client_a.id,
-            metric_date=end,
-            visibility_percent=Decimal("0.08"),
-        )
-    )
-    competitors = [
-        ("c1", "16.26"),
-        ("c2", "57.01"),
-        ("c3", "46.85"),
-        ("c4", "0"),
-        ("c5", "0.59"),
-    ]
-    for competitor_id, visibility in competitors:
+    # The project summary (0-1 here) must not stand in for the own score: it would make the share 0.07%.
+    db.add(FactSerSiteSummary(id=uuid4(), client_id=client_a.id, metric_date=end, visibility_percent=Decimal("0.08")))
+    db.add(FactSerOwnVisibility(client_id=client_a.id, site_engine_id="1315387", metric_date=end, visibility=Decimal("10")))
+    # Another engine's own score is ignored: one engine per client.
+    db.add(FactSerOwnVisibility(client_id=client_a.id, site_engine_id="999", metric_date=end, visibility=Decimal("90")))
+    db.add(SerSiteEngine(client_id=client_a.id, site_engine_id="1315387", name="Google USA", keyword_count=50))
+    db.add(SerSiteEngine(client_id=client_a.id, site_engine_id="999", name="Bing USA", keyword_count=50))
+    for competitor_id, visibility in [("c1", "16.26"), ("c2", "57.01"), ("c3", "46.85"), ("c4", "0"), ("c5", "0.59")]:
         db.add(
             FactSerCompetitor(
                 id=uuid4(),
@@ -428,12 +469,13 @@ def test_search_sov_from_competitor_visibility(db, client_a):
     db.commit()
 
     sov = _search_sov(db, client_a.id, period)
-    assert sov is not None
-    assert round(sov, 4) == 0.0662
+    assert round(sov, 2) == round(10 / (10 + 16.26 + 57.01 + 46.85 + 0.59) * 100, 2)
 
-    payload = build_dashboard(db, client_a, start, end)
-    assert payload["visibility"]["search"]["search_sov"]["current"] == sov
-    assert payload["visibility"]["search"]["search_sov_source"] == "competitor_visibility"
+    search = build_dashboard(db, client_a, start, end)["visibility"]["search"]
+    assert search["search_sov"]["current"] == sov
+    assert search["search_sov"]["series"] == []
+    assert search["search_sov_source"] == "competitor_visibility"
+    assert search["search_visibility_engine"]["name"] == "Google USA"
 
 
 def test_ai_presence_comes_from_the_llm_trackers_newest_run(db, client_a, client_b):
@@ -573,8 +615,8 @@ def test_top_pages_keeps_high_traffic_non_converters(db, client_a):
     assert "https://example.com/busy" in by_url, "zero-conversion traffic page was dropped"
     assert "https://example.com/converts" in by_url
     assert by_url["https://example.com/converts"]["ga4_key_events"] == 10
-    assert by_url["https://example.com/converts"]["session_key_event_rate"] == 10.0
-    assert by_url["https://example.com/busy"]["session_key_event_rate"] == 0.0
+    assert by_url["https://example.com/converts"]["lead_events_per_100_sessions"] == 10.0
+    assert by_url["https://example.com/busy"]["lead_events_per_100_sessions"] == 0.0
 
 
 def test_top_pages_ranks_converter_above_equal_traffic_page(db, client_a):
@@ -706,7 +748,7 @@ def test_page_comparison_reads_the_entire_previous_cohort(db, client_a):
     assert row["page"] == target
     assert row["previous_ga4_sessions"] == 2
     assert row["previous_ga4_key_events"] == 1
-    assert row["previous_session_key_event_rate"] == 50
+    assert row["previous_lead_events_per_100_sessions"] == 50
 
 
 def test_page_comparison_missing_coverage_is_not_a_zero(db, client_a):
@@ -721,7 +763,7 @@ def test_page_comparison_missing_coverage_is_not_a_zero(db, client_a):
     row = _top_pages(db, client_a.id, None, window, lead_events=["generate_lead"], previous_ga4_period=(date(2026, 8, 2), date(2026, 8, 31)))[0]
     assert row["previous_ga4_sessions"] == 0
     assert row["previous_ga4_key_events"] == 0
-    assert row["previous_session_key_event_rate"] is None
+    assert row["previous_lead_events_per_100_sessions"] is None
 
 
 def test_service_reporting_channel_path_loads_coverage_helper(db, client_a, monkeypatch):
@@ -752,3 +794,28 @@ def _llm_run(db, client_id, day, answers):
         db.add(LlmResponse(run_id=run.id, client_id=client_id, query_text=query, platform=platform, visibility_type=vis, brand_mentioned=vis in ("Mentioned", "Cited + Mentioned"), url_cited=cited, asked_by_name=named, competitors_mentioned=[]))
     db.flush()
     return run
+
+
+def test_dashboard_search_goals_are_search_console_only_with_bing_beside(db, client_a):
+    """The impressions and clicks goals are Search Console goals: Bing is reported beside them, never added in."""
+    from app.models.bing_stats import FactBingQueryStat
+
+    start, end = date(2026, 6, 1), date(2026, 6, 30)
+    client_a.baseline_as_of = date(2026, 6, 1)
+    client_a.baseline_projection_json = {
+        "baseline_as_of": "2026-06-01",
+        "checkpoints": [{"month": 0, "monthly_leads": 10}, {"month": 3, "monthly_leads": 20, "monthly_gsc_impressions": 3000, "monthly_gsc_clicks": 300}],
+    }
+    _watermark(db, client_a.id, "gsc_pages", end)
+    db.add(FactGscDaily(client_id=client_a.id, gsc_site_url="sc-domain:example.com", date=date(2026, 6, 10),
+                        clicks=Decimal("30"), impressions=Decimal("1500"), ctr=Decimal("0.02"), average_position=Decimal("5")))
+    db.add(FactBingQueryStat(client_id=client_a.id, week_start=date(2026, 6, 8), query="q", query_key="q", impressions=900, clicks=90))
+    db.commit()
+
+    payload = build_dashboard(db, client_a, start, end)
+    vis, traffic = payload["visibility"], payload["traffic"]
+    assert vis["impressions_goal_source"] == "search_console" and traffic["clicks_goal_source"] == "search_console"
+    assert (vis["bing_impressions"], traffic["bing_clicks"]) == (900, 90)
+    # Google's 1,500 impressions and 30 clicks against the goals, not 2,400 and 120 with Bing's added in.
+    assert round(vis["impressions_goal_progress_pct"], 1) == round(1500 / vis["period_impressions_goal"] * 100, 1)
+    assert round(traffic["clicks_goal_progress_pct"], 1) == round(30 / traffic["period_clicks_goal"] * 100, 1)

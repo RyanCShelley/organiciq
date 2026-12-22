@@ -470,7 +470,10 @@ def build_record(
     for watched in read_watchlist(db, client):
         observation = prompt_history.get((watched.get("provider"), watched["text"].strip().lower())) or watched.get("observation") or {}
         observed_on = observation.get("observed_on")
+        # A prompt that names the brand is a brand check: mentioning the brand there is no discovery win and missing it
+        # is no discovery gap, so it never raises G-1.
         if (watched["kind"] != "prompt" or watched["state"] != "existing"
+                or observation.get("asked_by_name")
                 or not observed_on or observed_on > today.isoformat()
                 or not (observation.get("brand_cited") is False or observation.get("brand_mentioned") is False)):
             continue

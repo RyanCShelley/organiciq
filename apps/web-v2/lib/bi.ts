@@ -86,7 +86,7 @@ export type Bi = {
   has_engagement_time: boolean;
   channels: BiChannel[];
   pages: BiPage[];
-  keywords: { from: string | null; to: string | null; coverage: { start: BiBands; end: BiBands; tracked: number } | null; keywords: BiKeyword[] };
+  keywords: { from: string | null; to: string | null; coverage: { start: BiBands; end: BiBands; tracked: number } | null; keywords: BiKeyword[]; engine?: import("@/lib/review").RankEngine | null };
   changes: BiChange[];
 };
 

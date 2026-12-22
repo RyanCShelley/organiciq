@@ -18,7 +18,7 @@ from app.schemas.v2_overview import (
     ClientsOverviewOut,
     ClientsOverviewWindowOut,
 )
-from app.services import lead_exclusions, lead_goals
+from app.services import lead_conversions, lead_exclusions, lead_goals
 from app.services.plan_allowances import resolve_plan_allowances
 
 
@@ -177,18 +177,8 @@ def build_clients_overview(
     allowed_pairs: set[tuple[UUID, str]] = set()
     configured_client_ids: set[UUID] = set()
     for c in clients:
-        c_defs = defs_by_client.get(c.id, [])
-        if not c_defs:
-            continue
-        if c.business_model == "ecommerce":
-            matched = [ev for ev, ct in c_defs if ct in ("ecommerce", "purchase", "order")]
-            if not matched:
-                matched = [ev for ev, ct in c_defs if ct in ("lead", "call")]
-        elif c.business_model == "both":
-            matched = [ev for ev, _ct in c_defs]
-        else:
-            matched = [ev for ev, ct in c_defs if ct in ("lead", "call")]
-
+        # The one lead definition (lead_conversions.counted_events), applied to definitions loaded for all clients at once.
+        matched = lead_conversions.counted_from(c.business_model, defs_by_client.get(c.id, []))
         for ev in matched:
             allowed_pairs.add((c.id, ev))
             configured_client_ids.add(c.id)
@@ -245,8 +235,8 @@ def build_clients_overview(
     }
 
     pillars_by_client = {c.id: lead_goals.current_pillar_goals(c, on=cur_end) for c in clients}
-    # Bing sits beside Google for every client, never inside Google's figures. Search goals are set on Google + Bing
-    # (Baseline's "GSC + Bing impr/mo"), so goal progress adds them, and says so. A Bing week counts in the window it starts in.
+    # Bing sits beside Google for every client, never inside Google's figures and never inside goal progress: the
+    # search goals are Search Console goals. A Bing week counts in the window it starts in.
     bing_in_cur = and_(FactBingQueryStat.week_start >= cur_start, FactBingQueryStat.week_start <= cur_end)
     bing_by_client = {
         row.client_id: row
@@ -348,8 +338,9 @@ def build_clients_overview(
         bing_prev = b_row is not None and int(b_row.prev_rows or 0) > 0
         bing_impressions_change_pct = _pct_change(float(b_row.impressions), float(b_row.prev_impressions)) if has_bing and bing_prev else None
         bing_clicks_change_pct = _pct_change(float(b_row.clicks), float(b_row.prev_clicks)) if has_bing and bing_prev else None
-        search_impressions = None if impressions is None and bing_impressions is None else (impressions or 0) + (bing_impressions or 0)
-        search_clicks = None if clicks is None and bing_clicks is None else (clicks or 0) + (bing_clicks or 0)
+        # Sources are never added together: the impressions and clicks goals are Search Console goals, measured
+        # against Search Console only; Bing is shown beside them. (Goals set before this were set on Search
+        # Console + Bing and may need resetting.)
 
         missing_setup: list[str] = []
         if not (c.baseline_projection_json or {}).get("checkpoints"):
@@ -394,14 +385,14 @@ def build_clients_overview(
                 bing_impressions_change_pct=bing_impressions_change_pct,
                 bing_clicks_change_pct=bing_clicks_change_pct,
                 impressions_goal_progress_pct=(
-                    round((search_impressions / cur_impr_goal) * 100, 1)
-                    if cur_impr_goal and search_impressions is not None
+                    round((impressions / cur_impr_goal) * 100, 1)
+                    if cur_impr_goal and impressions is not None
                     else None
                 ),
                 current_clicks_goal=cur_clicks_goal,
                 clicks_goal_progress_pct=(
-                    round((search_clicks / cur_clicks_goal) * 100, 1)
-                    if cur_clicks_goal and search_clicks is not None
+                    round((clicks / cur_clicks_goal) * 100, 1)
+                    if cur_clicks_goal and clicks is not None
                     else None
                 ),
                 total_sessions=total_sessions,

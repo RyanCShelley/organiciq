@@ -114,7 +114,7 @@ function Overview({ client, data }: { client: Client; data: LlmOverview }) {
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Stat label="Brand mentions" value={num(s.mentions.current)} pair={s.mentions} />
         <Stat label="Citations" value={num(s.citations.current)} pair={s.citations} />
-        <Stat label="Average visibility rate" value={pct(s.visibility_rate.current)} pair={s.visibility_rate} percent />
+        <Stat label="AI visibility · all answers pooled" value={pct(s.visibility_rate.current)} pair={s.visibility_rate} percent />
         <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
           <div className="text-xs uppercase tracking-wide text-[var(--text-tertiary)]">Last run</div>
           <div className="mt-1 text-lg font-bold">{day(data.run!.started_at)}</div>
@@ -169,7 +169,7 @@ function Overview({ client, data }: { client: Client; data: LlmOverview }) {
                       <span>{p.platform}</span>
                     </span>
                   </td>
-                  <td className="px-3 py-2 text-right tabular-nums">{pct(p.visibility_rate.current)} <Delta pair={p.visibility_rate} percent /></td>
+                  <td className="px-3 py-2 text-right tabular-nums">{pct(p.visibility_rate.current)} <Delta pair={p.visibility_rate} percent first="no earlier reading" /></td>
                   <td className="px-3 py-2 text-right tabular-nums">{p.mentions.current} <Delta pair={p.mentions} /></td>
                   <td className="px-3 py-2 text-right tabular-nums">{p.citations.current} <Delta pair={p.citations} /></td>
                   {hasMemory ? (

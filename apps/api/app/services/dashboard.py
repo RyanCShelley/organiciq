@@ -18,11 +18,10 @@ from app.models.gsc import FactGscDaily, FactGscPage
 from app.models.job import DataWatermark, ValidationStatus
 from app.services.lead_goals import bing_search_totals, current_lead_goal, current_pillar_goals, schedule_payload
 from app.models.seranking import (
-    FactSerCompetitor,
     FactSerKeyword,
-    FactSerSiteSummary,
+    FactSerRanking,
 )
-from app.services.rank_engine import on_primary
+from app.services.rank_engine import describe as describe_engine, on_primary, ranked
 
 CHANNEL_LABELS: dict[OrganicChannel, str] = {
     OrganicChannel.ORGANIC_SEARCH: "Organic Search",
@@ -611,23 +610,13 @@ def _daily_site_visibility_series(
     client_id: UUID,
     period: tuple[date, date] | None,
 ) -> list[float]:
+    """The client's own visibility each day (own_visibility), the same source as the site visibility value."""
     if period is None:
         return []
-    start, end = period
-    rows = (
-        db.query(FactSerSiteSummary.metric_date, FactSerSiteSummary.visibility_percent)
-        .filter(
-            FactSerSiteSummary.client_id == client_id,
-            FactSerSiteSummary.metric_date.isnot(None),
-            FactSerSiteSummary.metric_date >= start,
-            FactSerSiteSummary.metric_date <= end,
-            FactSerSiteSummary.visibility_percent.isnot(None),
-        )
-        .order_by(FactSerSiteSummary.metric_date.asc())
-        .all()
-    )
-    by_date = {day: float(vis) for day, vis in rows if day is not None and vis is not None}
-    return _fill_daily(period, by_date, forward_fill=True)
+    from app.services import own_visibility
+
+    by_date = own_visibility.by_date(db, client_id, *period)
+    return _fill_daily(period, by_date, forward_fill=True) if by_date else []
 
 
 def _channel_models(db, client_id, period):
@@ -663,8 +652,7 @@ def _leads_by_channel(
             Events.date >= start,
             Events.date <= end,
             Events.event_name.in_(event_names),
-            # Native channel rows carry no page, so page rules cannot apply to them.
-            *([not_excluded(db, client_id)] if Events is FactGa4Event else []),
+            not_excluded(db, client_id, Events),  # native rows carry page, event, source and date too
         )
         .group_by(Events.channel)
         .all()
@@ -797,62 +785,83 @@ def _tracked_keyword_position(db, client_id, period):
     return sum(values) / len(values) if values else None
 
 
-def _tracked_search_visibility(db, client_id, period):
-    values = [row["visibility"] for row in _period_keyword_readings(db, client_id, period)
-              if row.get("visibility") is not None]
-    return sum(values) / len(values) if values else None
+def _daily_tracked_position_series(db, client_id, period):
+    """Each day's mean position of the tracked keywords that rank (1-100) on the primary engine: the rank tracker's
+    average position (_tracked_keyword_position) day by day, so its sparkline matches its value."""
+    if period is None:
+        return []
+    start, end = period
+    terms = {(row.keyword or "").strip().lower() for row in
+             db.query(FactSerKeyword).filter_by(client_id=client_id, is_tracked=True)}
+    sums: dict[date, list[float]] = {}
+    for day, keyword, position in (
+        db.query(FactSerRanking.date, FactSerRanking.keyword, FactSerRanking.position)
+        .filter(FactSerRanking.client_id == client_id, FactSerRanking.date >= start, FactSerRanking.date <= end,
+                on_primary(db, client_id, FactSerRanking.site_engine_id))
+    ):
+        pos = ranked(position)
+        if pos is None or (keyword or "").strip().lower() not in terms:
+            continue
+        acc = sums.setdefault(day, [0.0, 0.0])
+        acc[0] += pos
+        acc[1] += 1
+    by_date = {day: total / count for day, (total, count) in sums.items() if count}
+    return _fill_daily(period, by_date, forward_fill=True) if by_date else []
 
 
-def _ser_visibility_score(value: Decimal | float | int | None) -> float | None:
-    """SE Ranking visibility_percent is on a 0–1 scale (UI shows e.g. 0.1, not 10%)."""
-    if value is None:
-        return None
-    return float(value)
-
-
-def _latest_site_summary(
-    db: Session,
-    client_id: UUID,
-    period: tuple[date, date] | None,
-) -> FactSerSiteSummary | None:
+def _bing_weighted_position(db, client_id, period):
+    """Bing Webmaster's average position, weighted by impressions like Search Console's, for weeks starting in the period."""
     if period is None:
         return None
+    from app.models.bing_stats import FactBingQueryStat
+
     start, end = period
-    return (
-        db.query(FactSerSiteSummary)
-        .filter(
-            FactSerSiteSummary.client_id == client_id,
-            FactSerSiteSummary.metric_date >= start,
-            FactSerSiteSummary.metric_date <= end,
+    weighted, impressions = (
+        db.query(
+            func.sum(FactBingQueryStat.avg_impression_position * FactBingQueryStat.impressions),
+            func.sum(FactBingQueryStat.impressions),
         )
-        .order_by(FactSerSiteSummary.metric_date.desc())
-        .first()
+        .filter(FactBingQueryStat.client_id == client_id, FactBingQueryStat.week_start >= start,
+                FactBingQueryStat.week_start <= end, FactBingQueryStat.avg_impression_position.isnot(None))
+        .one()
     )
+    return float(weighted) / float(impressions) if impressions else None
 
 
-def _site_summary_visibility(
+def _daily_bing_position_series(db, client_id, period):
+    """Bing's weekly impression-weighted position, held across each week: the same source as its value."""
+    if period is None:
+        return []
+    from app.models.bing_stats import FactBingQueryStat
+
+    start, end = period
+    rows = (
+        db.query(
+            FactBingQueryStat.week_start,
+            func.sum(FactBingQueryStat.avg_impression_position * FactBingQueryStat.impressions),
+            func.sum(FactBingQueryStat.impressions),
+        )
+        .filter(FactBingQueryStat.client_id == client_id, FactBingQueryStat.week_start >= start,
+                FactBingQueryStat.week_start <= end, FactBingQueryStat.avg_impression_position.isnot(None))
+        .group_by(FactBingQueryStat.week_start)
+        .all()
+    )
+    by_date = {week: float(w) / float(i) for week, w, i in rows if i}
+    return _fill_daily(period, by_date, forward_fill=True) if by_date else []
+
+
+def _site_visibility(
     db: Session,
     client_id: UUID,
     period: tuple[date, date] | None,
 ) -> float | None:
-    row = _latest_site_summary(db, client_id, period)
-    if row is None or row.visibility_percent is None:
+    """The client's own visibility on the primary engine, read from the same SE Ranking payload as its competitors
+    (own_visibility), so it compares like for like. None (unknown) until a sync has recorded it."""
+    if period is None:
         return None
-    return _ser_visibility_score(row.visibility_percent)
+    from app.services import own_visibility
 
-
-def _resolve_search_visibility(
-    db: Session,
-    client_id: UUID,
-    period: tuple[date, date] | None,
-) -> tuple[float | None, str | None]:
-    tracked = _tracked_search_visibility(db, client_id, period)
-    if tracked is not None:
-        return tracked, "keyword_avg"
-    site = _site_summary_visibility(db, client_id, period)
-    if site is not None:
-        return site, "site_summary"
-    return None, None
+    return own_visibility.latest(db, client_id, *period)
 
 
 def _search_sov(
@@ -860,42 +869,12 @@ def _search_sov(
     client_id: UUID,
     period: tuple[date, date] | None,
 ) -> float | None:
+    """The client's share of the visibility held by it and its competitors: one payload, one scale, one engine."""
     if period is None:
         return None
-    start, end = period
-    site = _latest_site_summary(db, client_id, period)
-    if site is None or site.visibility_percent is None:
-        return None
-    our_visibility = float(site.visibility_percent)
-    competitor_rows = (
-        db.query(FactSerCompetitor)
-        .filter(
-            FactSerCompetitor.client_id == client_id,
-            on_primary(db, client_id, FactSerCompetitor.site_engine_id),
-            FactSerCompetitor.metric_date.isnot(None),
-            FactSerCompetitor.metric_date >= start,
-            FactSerCompetitor.metric_date <= end,
-            FactSerCompetitor.visibility.isnot(None),
-        )
-        .order_by(
-            FactSerCompetitor.metric_date.desc(),
-            FactSerCompetitor.updated_at.desc(),
-        )
-        .all()
-    )
-    seen_competitors: set[str] = set()
-    competitor_sum = 0.0
-    for row in competitor_rows:
-        if row.competitor_id in seen_competitors:
-            continue
-        seen_competitors.add(row.competitor_id)
-        competitor_sum += float(row.visibility)
-    if competitor_sum <= 0:
-        return None
-    total = our_visibility + competitor_sum
-    if total <= 0:
-        return None
-    return (our_visibility / total) * 100
+    from app.services import own_visibility
+
+    return own_visibility.share(db, client_id, *period)
 
 
 def _keyword_distribution(
@@ -1000,8 +979,7 @@ def _traffic_by_channel(
                 Events.date >= start,
                 Events.date <= end,
                 Events.event_name.in_(lead_events),
-                # Native channel rows carry no page, so page rules cannot apply to them.
-                *([not_excluded(db, client_id)] if Events is FactGa4Event else []),
+                    not_excluded(db, client_id, Events),  # native rows carry page, event, source and date too
             )
             .group_by(Events.channel)
             .all()
@@ -1149,11 +1127,11 @@ def _top_pages(
                 "previous_ga4_sessions": prior.get(url, {}).get("ga4_sessions", 0.0) if previous_ga4_period else None,
                 "previous_ga4_views": prior.get(url, {}).get("ga4_views", 0.0) if previous_ga4_period else None,
                 "previous_ga4_key_events": prior.get(url, {}).get("ga4_key_events", 0.0) if previous_ga4_period and lead_events else None,
-                "previous_session_key_event_rate": prior.get(url, {}).get("session_key_event_rate") if previous_ga4_period and lead_events else None,
+                "previous_lead_events_per_100_sessions": prior.get(url, {}).get("lead_events_per_100_sessions") if previous_ga4_period and lead_events else None,
                 "ga4_key_events": key_events,
-                # Legacy response key: lead-event count per 100 sessions, not the
-                # percentage of sessions with a lead. Multiple events can occur per session.
-                "session_key_event_rate": (
+                # Lead events per 100 sessions, not the share of sessions with a lead (that is
+                # services/lead_rate): one session can send several. Named for what it is.
+                "lead_events_per_100_sessions": (
                     round((key_events / sessions) * 100, 2) if sessions > 0 else None
                 ),
                 "gsc_impressions": impressions,
@@ -1222,26 +1200,20 @@ def build_dashboard(db: Session, client: Client, from_date: date, to_date: date)
         db, client.id, gsc_previous
     )
 
+    # Three average positions that measure different things, each returned on its own (never one standing in for
+    # another): Search Console's is weighted by impressions over every query; the rank tracker's is the plain mean of
+    # the tracked keywords that rank, on one engine (named alongside); Bing's is weighted by impressions like Google's.
     tracked_position_current = _tracked_keyword_position(db, client.id, ser_current)
     tracked_position_previous = _tracked_keyword_position(db, client.id, ser_previous)
     gsc_position_current = _gsc_weighted_position(db, client.id, gsc_current)
     gsc_position_previous = _gsc_weighted_position(db, client.id, gsc_previous)
-    _, _, _, _, gsc_position_source = _gsc_property_metrics(db, client.id, gsc_current)
-    average_position_current = tracked_position_current if tracked_position_current is not None else gsc_position_current
-    average_position_previous = (
-        tracked_position_previous if tracked_position_previous is not None else gsc_position_previous
-    )
-    average_position_source = (
-        "se_ranking_search" if tracked_position_current is not None else gsc_position_source
-    )
+    tracked_engine = describe_engine(db, client.id)
 
     ai_current_metrics = _ai_tracker_metrics(db, client.id, ai_current)
     ai_previous_metrics = _ai_tracker_metrics(db, client.id, ai_previous)
 
-    search_visibility_current, search_visibility_source = _resolve_search_visibility(
-        db, client.id, ser_current
-    )
-    search_visibility_previous, _ = _resolve_search_visibility(db, client.id, ser_previous)
+    search_visibility_current = _site_visibility(db, client.id, ser_current)
+    search_visibility_previous = _site_visibility(db, client.id, ser_previous)
 
     # The goal in force now, not the twelve-month target: judging a thirty-day
     # review against next September's number makes an on-track client look like
@@ -1255,13 +1227,17 @@ def build_dashboard(db: Session, client: Client, from_date: date, to_date: date)
     pillar_goals = current_pillar_goals(client, on=to_date)
     bing_start, bing_end = gsc_current if gsc_current else (from_date, to_date)
     bing_impr_cur, bing_clicks_cur = bing_search_totals(db, client.id, bing_start, bing_end)
+    bing_position_current = _bing_weighted_position(db, client.id, (bing_start, bing_end))
+    bing_position_previous = _bing_weighted_position(db, client.id, gsc_previous)
 
     monthly_impressions_goal = pillar_goals["monthly_gsc_impressions"]
     period_impressions_goal, _ = period_lead_goal(monthly_impressions_goal, from_date, to_date)
     impressions_goal_progress_pct: float | None = None
-    if period_impressions_goal and (gsc_impressions_current is not None or bing_impr_cur > 0):
-        total_impr = (gsc_impressions_current or 0) + bing_impr_cur
-        impressions_goal_progress_pct = (total_impr / period_impressions_goal) * 100
+    # Sources are never added together: the impressions and clicks goals are Search Console goals, measured
+    # against Search Console only. Bing is reported beside them, on its own. (Goals set before this were set on
+    # Search Console + Bing and may need resetting.)
+    if period_impressions_goal and gsc_impressions_current is not None:
+        impressions_goal_progress_pct = (gsc_impressions_current / period_impressions_goal) * 100
 
     ai_visibility_goal = pillar_goals["ai_visibility_pct"]
     ai_mention_current = ai_current_metrics["mention_presence"]
@@ -1278,9 +1254,8 @@ def build_dashboard(db: Session, client: Client, from_date: date, to_date: date)
     monthly_clicks_goal = pillar_goals["monthly_gsc_clicks"]
     period_clicks_goal, _ = period_lead_goal(monthly_clicks_goal, from_date, to_date)
     clicks_goal_progress_pct: float | None = None
-    if period_clicks_goal and (gsc_clicks_current is not None or bing_clicks_cur > 0):
-        total_clicks = (gsc_clicks_current or 0) + bing_clicks_cur
-        clicks_goal_progress_pct = (total_clicks / period_clicks_goal) * 100
+    if period_clicks_goal and gsc_clicks_current is not None:
+        clicks_goal_progress_pct = (gsc_clicks_current / period_clicks_goal) * 100
 
     sessions_series, views_series = _daily_ga4_traffic_series(db, client.id, ga4_current)
     leads_series = _daily_leads_series(db, client.id, lead_events, ga4_current)
@@ -1290,7 +1265,8 @@ def build_dashboard(db: Session, client: Client, from_date: date, to_date: date)
     )
     ai_series = _daily_ai_presence_series(db, client.id, ai_current)
     visibility_series = _daily_site_visibility_series(db, client.id, ser_current)
-    position_series = gsc_pos_series
+    tracked_position_series = _daily_tracked_position_series(db, client.id, ser_current)
+    bing_position_series = _daily_bing_position_series(db, client.id, (bing_start, bing_end))
 
     picked_days = (to_date - from_date).days + 1
 
@@ -1389,28 +1365,40 @@ def build_dashboard(db: Session, client: Client, from_date: date, to_date: date)
             "monthly_impressions_goal": monthly_impressions_goal,
             "period_impressions_goal": period_impressions_goal,
             "impressions_goal_progress_pct": impressions_goal_progress_pct,
+            "impressions_goal_source": "search_console",
+            # Bing Webmaster, on its own: never added to Search Console.
+            "bing_impressions": bing_impr_cur,
             "ai_visibility_goal": ai_visibility_goal,
             "ai_visibility_progress_pct": ai_visibility_progress_pct,
             "search": {
+                # The client's own visibility from SE Ranking's competitor payload, on the primary engine; the
+                # sparkline is the same reading day by day. None until a sync has recorded it.
                 "search_visibility": _period_metric(
                     search_visibility_current,
                     search_visibility_previous,
                     visibility_series,
                 ),
-                "search_visibility_source": search_visibility_source,
+                "search_visibility_source": "se_ranking_competitor_metrics" if search_visibility_current is not None else None,
+                "search_visibility_engine": tracked_engine,
+                # A share has no daily reading of its own, so no sparkline rather than another number's.
                 "search_sov": _period_metric(
                     _search_sov(db, client.id, ser_current),
                     _search_sov(db, client.id, ser_previous),
-                    visibility_series,
                 ),
                 "search_sov_source": "competitor_visibility",
                 "gsc_impressions": _period_metric(
                     gsc_impressions_current, gsc_impressions_previous, gsc_impr_series
                 ),
-                "average_position": _period_metric(
-                    average_position_current, average_position_previous, position_series
+                "gsc_average_position": _period_metric(
+                    gsc_position_current, gsc_position_previous, gsc_pos_series
                 ),
-                "average_position_source": average_position_source,
+                "tracked_average_position": _period_metric(
+                    tracked_position_current, tracked_position_previous, tracked_position_series
+                ),
+                "tracked_position_engine": tracked_engine,
+                "bing_average_position": _period_metric(
+                    bing_position_current, bing_position_previous, bing_position_series
+                ),
                 "keyword_distribution": _keyword_distribution(db, client.id, ser_current),
             },
             "ai": {
@@ -1445,6 +1433,8 @@ def build_dashboard(db: Session, client: Client, from_date: date, to_date: date)
             "monthly_clicks_goal": monthly_clicks_goal,
             "period_clicks_goal": period_clicks_goal,
             "clicks_goal_progress_pct": clicks_goal_progress_pct,
+            "clicks_goal_source": "search_console",
+            "bing_clicks": bing_clicks_cur,
             "gsc_clicks": _period_metric(
                 gsc_clicks_current, gsc_clicks_previous, gsc_clicks_series
             ),

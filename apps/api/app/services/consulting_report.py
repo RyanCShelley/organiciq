@@ -69,10 +69,17 @@ def shape(review: dict[str, Any], cards: dict[str, Any]) -> dict[str, Any]:
         c = _pair(search.get("clicks"))
         p = _pair(search.get("average_position"))
         visibility += [
-            _m("Search impressions", *i, source="Google Search Console"),
-            _m("Search clicks", *c, source="Google Search Console"),
-            _m("Average position", *p, source="Google Search Console", lower_is_better=True, note="Lower is better."),
+            _m("Search Console impressions", *i, source="Google Search Console", note="Google only. Bing is never added in."),
+            _m("Search Console clicks", *c, source="Google Search Console", note="Google only. Bing is never added in."),
+            _m("Average position in Google (Search Console)", *p, source="Google Search Console", lower_is_better=True,
+               note="Every search the site appeared in, weighted by how often it was seen. Lower is better."),
         ]
+    # The rank tracker's average is a different number (the tracked keywords that rank, on one engine): its own row.
+    tracked = _pair(search.get("tracked_average_position"))
+    if tracked[0] is not None:
+        engine = ((search.get("tracked_position_engine") or {}).get("name")) or "the tracked engine"
+        visibility.append(_m(f"Average position of tracked keywords ({engine})", *tracked, source=f"SE Ranking, {engine}",
+                             lower_is_better=True, note="Tracked keywords in the top 100, checked daily at a fixed location. Lower is better."))
     if vis.get("available") and vis.get("headline") is not None:
         visibility.append(_m("Tracked terms showing in Google", vis["headline"], None, None, source="Your tracked keywords", unit=f"of {vis.get('of')}"))
     if vis.get("ai_mentions") is not None:
@@ -91,7 +98,7 @@ def shape(review: dict[str, Any], cards: dict[str, Any]) -> dict[str, Any]:
     noun = conv.get("noun") or "leads"
     l_rows = []
     if conv.get("headline") is not None:
-        l_rows.append(_m(f"{noun[:1].upper() + noun[1:]} tracked", conv.get("headline"), conv.get("previous"), conv.get("change_pct"), source="Google Analytics key events"))
+        l_rows.append(_m(f"{noun[:1].upper() + noun[1:]} tracked", conv.get("headline"), conv.get("previous"), conv.get("change_pct"), source="Google Analytics: this client's lead events"))
     rate = conv.get("conversion_rate") or {}
     if rate.get("current") is not None:
         l_rows.append(_m("Lead rate", rate.get("current"), rate.get("previous"), rate.get("change_pct"), source="Google Analytics", unit="%"))

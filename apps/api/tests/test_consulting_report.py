@@ -28,9 +28,9 @@ def test_the_headline_is_shaped_for_a_client_with_sources_and_plain_notes():
     sections = {s["key"]: s for s in out["sections"]}
     assert [s["label"] for s in out["sections"]] == ["Visibility", "Traffic", "Leads"]
     labels = [m["label"] for m in sections["visibility"]["metrics"]]
-    assert labels == ["Search impressions", "Search clicks", "Average position", "Tracked terms showing in Google", "AI answers that name you", "AI answers that link to you"]
+    assert labels == ["Search Console impressions", "Search Console clicks", "Average position in Google (Search Console)", "Tracked terms showing in Google", "AI answers that name you", "AI answers that link to you"]
     assert all(m["source"] for s in out["sections"] for m in s["metrics"])
-    pos = next(m for m in sections["visibility"]["metrics"] if m["label"] == "Average position")
+    pos = next(m for m in sections["visibility"]["metrics"] if m["label"] == "Average position in Google (Search Console)")
     assert pos["lower_is_better"] is True
     ai = next(m for m in sections["visibility"]["metrics"] if m["label"] == "AI answers that name you")
     assert "sample from 2 checks" in ai["note"]
@@ -161,3 +161,12 @@ def test_an_empty_report_still_cannot_be_published(client, db, client_a, admin_u
     h = client_header(client_a.id, admin_user.email)
     put(client, h, analysis=None, highlights={"going_well": [], "to_watch": [], "gaps": []})
     assert client.post("/v2/consulting/report/state", json={"month": "2026-10", "to": "published"}, headers=h).status_code == 400
+
+
+def test_the_rank_trackers_average_position_is_its_own_row_naming_the_engine():
+    review = {**REVIEW, "search": {**REVIEW["search"], "tracked_average_position": {"current": 14.0, "previous": 15.0, "change_pct": -6.7},
+                                   "tracked_position_engine": {"site_engine_id": "1", "name": "Google USA", "other_engines": 0}}}
+    metrics = {m["label"]: m for m in cr.shape(review, CARDS)["sections"][0]["metrics"]}
+    assert metrics["Average position in Google (Search Console)"]["current"] == 8.2
+    tracked = metrics["Average position of tracked keywords (Google USA)"]
+    assert tracked["current"] == 14.0 and tracked["source"] == "SE Ranking, Google USA" and tracked["lower_is_better"] is True

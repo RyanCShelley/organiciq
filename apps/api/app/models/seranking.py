@@ -187,6 +187,38 @@ class FactSerCompetitor(Base):
     )
 
 
+#: The staged competitor row that carries the client's own site, published to facts_ser_own_visibility.
+OWN_SITE_COMPETITOR_ID = "__own_site__"
+
+
+class FactSerOwnVisibility(Base):
+    """The client's own search visibility, read from the same SE Ranking payload as its competitors' (per engine and date).
+
+    `/project-management/competitors/metrics` lists every domain in the top 10 for the project's tracked keywords with
+    its visibility. Reading the client's own domain from that list puts it on the competitors' scale and engine, so
+    "you vs competitors" compares like with like. The project summary (facts_ser_site_summary) is a different
+    calculation with no engine, so it is never compared with competitor rows. When the payload has rows but not the
+    client's domain, the site is in no top 10 that day and its visibility is 0, as for a competitor.
+    """
+
+    __tablename__ = "facts_ser_own_visibility"
+    __table_args__ = (
+        UniqueConstraint("client_id", "site_engine_id", "metric_date", name="uq_facts_ser_own_visibility_grain"),
+        Index("ix_facts_ser_own_visibility_client", "client_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    client_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("clients.id"), nullable=False)
+    site_engine_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    metric_date: Mapped[date] = mapped_column(Date, nullable=False)
+    domain: Mapped[str | None] = mapped_column(Text, nullable=True)
+    visibility: Mapped[Decimal] = mapped_column(Numeric, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
 class StagingSerAiPrompt(Base):
     __tablename__ = "staging_ser_ai_prompts"
     __table_args__ = (Index("ix_staging_ser_ai_prompts_job", "job_id"),)

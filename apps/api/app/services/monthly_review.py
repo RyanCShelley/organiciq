@@ -178,15 +178,28 @@ def assemble(current: dict, previous: dict, *, month: str, model: str | None, re
     # Lead rate = visits with at least one lead ÷ visits, measured by GA4 for the exact month (lead_measurements).
     # Events ÷ visits counts repeats, so it is not a rate of visits; when GA4 cannot measure it the card says so.
     rate = _pair(_num(_get(current, "conversions", "session_lead_rate", "current")), _num(_get(previous, "conversions", "session_lead_rate", "current")))
+    # Why there's no rate this month, e.g. the lead events changed and GA4 history is being re-pulled.
+    measured = _get(current, "conversions", "session_measurement") or {}
     search = {
         "clicks": _pair(_num(_get(current, "traffic", "gsc_clicks", "current")), _num(_get(previous, "traffic", "gsc_clicks", "current"))),
         "impressions": _pair(
             _num(_get(current, "visibility", "search", "gsc_impressions", "current")),
             _num(_get(previous, "visibility", "search", "gsc_impressions", "current")),
         ),
+        # Three average positions that measure different things, kept apart: Search Console (weighted by
+        # impressions over every query), the rank tracker (tracked keywords that rank, on the engine named) and Bing.
         "average_position": _pair(
-            _num(_get(current, "visibility", "search", "average_position", "current")),
-            _num(_get(previous, "visibility", "search", "average_position", "current")),
+            _num(_get(current, "visibility", "search", "gsc_average_position", "current")),
+            _num(_get(previous, "visibility", "search", "gsc_average_position", "current")),
+        ),
+        "tracked_average_position": _pair(
+            _num(_get(current, "visibility", "search", "tracked_average_position", "current")),
+            _num(_get(previous, "visibility", "search", "tracked_average_position", "current")),
+        ),
+        "tracked_position_engine": _get(current, "visibility", "search", "tracked_position_engine"),
+        "bing_average_position": _pair(
+            _num(_get(current, "visibility", "search", "bing_average_position", "current")),
+            _num(_get(previous, "visibility", "search", "bing_average_position", "current")),
         ),
         "keywords": _get(current, "visibility", "search", "keyword_distribution"),
     }
@@ -216,6 +229,11 @@ def assemble(current: dict, previous: dict, *, month: str, model: str | None, re
         "noun": noun_for(model),
         "conversions": leads,
         "conversion_rate": rate,
+        "conversion_rate_status": measured.get("status"),
+        "conversion_rate_reason": measured.get("reason") if rate["current"] is None else None,
+        # Ecommerce and "both" clients see the lead rate and GA4 purchase revenue side by side: a lead
+        # can be worth many times an order, so neither stands in for the other.
+        "shows_revenue": model in ("ecommerce", "both"),
         "organic_conversions": organic_leads,
         "sessions": sessions,
         "organic_sessions": organic_sessions,
@@ -337,7 +355,11 @@ def summarise(review: dict) -> list[str]:
             lines.append(ai + ".")
             from app.llm_visibility.platforms import DISPLAY
 
-            per = [f"{DISPLAY.get(p['platform'], p['platform'])} {round((p['visibility_rate']['current'] or 0) * 100)}%" for p in llm.get("platforms", [])]
+            per = [
+                f"{DISPLAY.get(p['platform'], p['platform'])} "
+                + ("not measured" if p["visibility_rate"]["current"] is None else f"{round(p['visibility_rate']['current'] * 100)}%")
+                for p in llm.get("platforms", [])
+            ]
             if per:
                 lines.append("AI visibility by platform: " + ", ".join(per) + ".")
             checks = llm.get("brand_check") or []
@@ -394,8 +416,27 @@ def build_review(db: Session, client: Client, month: str) -> dict:
     from app.services.review_visibility import build_visibility  # imported here: it imports this module
 
     result["visibility"] = build_visibility(db, client, month)
+    pool_ai_goal(result)
     result["summary"] = summarise(result)
     return result
+
+
+def pool_ai_goal(result: dict[str, Any]) -> None:
+    """Make the AI card's % of target read from the same pooled figure as its value.
+
+    The dashboard snapshot measures AI visibility from the newest run only; the review shows every run in the month pooled.
+    The progress bar and "% of target" are recomputed from the pooled rate so the card's three numbers agree. With no pooled
+    rate (no valid answers) progress is unknown, not 0%.
+    """
+    goal = result.get("goal")
+    if goal is None:
+        return
+    llm = (result.get("visibility") or {}).get("llm")
+    if not llm:
+        return
+    rate = ((llm.get("summary") or {}).get("visibility_rate") or {}).get("current")
+    target = goal.get("ai_visibility_goal")
+    goal["ai_visibility_progress_pct"] = round(rate * 100 / target * 100, 1) if target and rate is not None else None
 
 
 def _last_day(month: str) -> date:

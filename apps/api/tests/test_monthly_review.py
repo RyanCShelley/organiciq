@@ -265,3 +265,18 @@ def test_the_review_endpoint_reads_the_kept_copy_and_rerun_is_available(client, 
     assert client.get("/v2/review?month=2026-10", headers=h).json()["summary"] == ["built 1 times"]
     assert client.post("/v2/review/rerun?month=2026-10", headers=h).json()["summary"] == ["built 2 times"]
     assert client.post("/v2/review/rerun?month=nope", headers=h).status_code == 400
+
+
+def test_the_ai_cards_target_progress_comes_from_the_pooled_rate():
+    from app.services.monthly_review import pool_ai_goal
+
+    def review(rate):
+        return {"goal": {"ai_visibility_goal": 40.0, "ai_visibility_progress_pct": 87.5},  # the snapshot's newest-run figure
+                "visibility": {"llm": {"summary": {"visibility_rate": {"current": rate, "previous": None, "delta": None}}}}}
+
+    pooled = review(0.25)
+    pool_ai_goal(pooled)
+    assert pooled["goal"]["ai_visibility_progress_pct"] == 62.5  # 25% pooled of a 40% target
+    unknown = review(None)
+    pool_ai_goal(unknown)
+    assert unknown["goal"]["ai_visibility_progress_pct"] is None

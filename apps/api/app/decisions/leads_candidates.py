@@ -128,7 +128,7 @@ def build(db: Session, client: Client, month: str, bucket_id: UUID | None = None
             **base,
             "scope": chosen.name if chosen else "the whole site",
             "bucket": None if chosen is None else {"id": str(chosen.id), "name": chosen.name},
-            "unavailable": lead_rate.NOT_MEASURED,
+            "unavailable": lead_rate.unavailable_reason(db, client.id),
             "candidates": [],
             "all_pages": [],
             "all_pages_total": 0,

@@ -281,6 +281,8 @@ def _page_lead_rate(
     m = lead_rate.measure(db, client_id, start, end, url=url)
     if not m.sessions:
         return Measurement(None, "no sessions on this page in the window")
+    if m.remeasuring:
+        return Measurement(None, "the lead rate is being remeasured with the new lead events")
     if not m.measured:
         return Measurement(None, "visits with a lead aren't measured for this window yet")
     return Measurement(m.rate_pct)

@@ -251,8 +251,12 @@ def set_lead_conversions(
     Nothing is deleted: a definition that drops out is switched off.
     """
     client = _staff_client(db, user, client_id)
+    from app.services import lead_remeasure
+
+    before = lead_remeasure.events_to_measure(db, client)
     changes = lead_conversions.sync(db, client.id, payload.lead_events)
     db.commit()
+    lead_remeasure.queue_if_changed(db, client, before, "Lead events changed")
     return {"changes": changes, "lead_events": lead_conversions.active_conversion_events(db, client)}
 
 

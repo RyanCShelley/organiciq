@@ -90,26 +90,31 @@ def _bing_pillar(db: Session, client_id: Any, start_30d: date, start_90d: date, 
         )
         .all()
     )
-    c30 = i30 = pw30 = 0.0
-    c90 = i90 = pw90 = 0.0
+    c30 = i30 = pw30 = pi30 = 0.0
+    c90 = i90 = pw90 = pi90 = 0.0
     for row in rows:
         clicks = float(row.clicks or 0)
         impr = float(row.impressions or 0)
-        pos = float(row.avg_impression_position) if row.avg_impression_position is not None else None
+        # A position of 0 (or none) means Bing didn't rank it: left out of the
+        # average, and its impressions left out of the average's denominator.
+        raw_pos = row.avg_impression_position
+        pos = float(raw_pos) if raw_pos is not None and float(raw_pos) > 0 else None
         c90 += clicks
         i90 += impr
         if pos is not None:
             pw90 += pos * impr
+            pi90 += impr
         if row.week_start >= start_30d:
             c30 += clicks
             i30 += impr
             if pos is not None:
                 pw30 += pos * impr
+                pi30 += impr
     return {
         "clicks": _pair(c30, c90),
         "impressions": _pair(i30, i90),
-        "avg_position_30d": _weighted_avg(pw30, i30),
-        "avg_position_90d": _weighted_avg(pw90, i90),
+        "avg_position_30d": _weighted_avg(pw30, pi30),
+        "avg_position_90d": _weighted_avg(pw90, pi90),
     }
 
 
@@ -312,10 +317,13 @@ def _leads_pillar(
     from app.services import lead_conversions, lead_rate
 
     same_events = set(events) == set(lead_conversions.counted_events(db, client_id))
-    r30 = lead_rate.measure(db, client_id, start_30d, end_date).rate_pct if same_events else None
+    m30 = lead_rate.measure(db, client_id, start_30d, end_date) if same_events else None
+    r30 = m30.rate_pct if m30 is not None else None
     r90 = lead_rate.measure(db, client_id, start_90d, end_date).rate_pct if same_events else None
     return {
         "lead_events": list(events),
+        "lead_rate_status": m30.status if m30 is not None else "not_measured",
+        "lead_rate_reason": m30.reason if m30 is not None else "These aren't the client's saved lead events.",
         "total": _pair(tot30, tot90),
         "lead_rate_30d_pct": round(r30, 2) if r30 is not None else None,
         "lead_rate_90d_pct": round(r90, 2) if r90 is not None else None,

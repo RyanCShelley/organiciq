@@ -84,18 +84,24 @@ def latest_run_date(db: Session, client_id: UUID, last: date) -> date | None:
 
 
 def prompt_readings(db: Session, client_id: UUID, end: date, first: date | None = None) -> dict[tuple[str, str], dict[str, Any]]:
-    """The newest dated answer for each (platform, prompt) on or before `end`. Keyed by platform key and lower-cased prompt."""
+    """The newest dated answer for each (platform, prompt) on or before `end`. Keyed by platform key and lower-cased prompt.
+
+    Errored and empty answers are skipped. A prompt that already names the brand is a brand check, not a discovery reading:
+    it is kept (flagged `asked_by_name`) but its mention and citation are None, so no caller can read it as a gap.
+    """
     readings: dict[tuple[str, str], dict[str, Any]] = {}
     for run in _runs(db, client_id, first, end):
         for r in _responses(db, [run.id]):
-            if r.visibility_type is None or r.visibility_type == "Error":
+            if r.visibility_type is None or r.visibility_type == "Error" or llm_report._empty(r):
                 continue
             key = (r.platform, r.query_text.strip().lower())
             if key in readings:
                 continue
+            named = bool(r.asked_by_name)
             readings[key] = {
                 "observed_on": run.started_at.date().isoformat(), "prompt": r.query_text, "platform": r.platform,
-                "brand_mentioned": bool(r.brand_mentioned) and not r.asked_by_name, "brand_cited": bool(r.url_cited),
-                "asked_by_name": bool(r.asked_by_name), "source": SOURCE, "llm_id": r.platform,
+                "brand_mentioned": None if named else bool(r.brand_mentioned),
+                "brand_cited": None if named else bool(r.url_cited),
+                "asked_by_name": named, "source": SOURCE, "llm_id": r.platform,
             }
     return readings

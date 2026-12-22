@@ -18,6 +18,9 @@ def session_lead_measurement(db, client, start, end):
     if not names:
         return {**base, "status": "not_configured", "sessions": None, "lead_sessions": None, "conversion_rate_pct": None}
     m = lead_rate.measure(db, client.id, start, end)
+    if m.remeasuring:
+        return {**base, "status": "remeasuring", "reason": lead_rate.REMEASURING, "sessions": int(m.sessions),
+            "lead_sessions": None, "conversion_rate_pct": None}
     if m.sessions <= 0:
         return {**base, "status": "no_sessions", "reason": "No visits in this period", "sessions": 0,
             "lead_sessions": None, "conversion_rate_pct": None}

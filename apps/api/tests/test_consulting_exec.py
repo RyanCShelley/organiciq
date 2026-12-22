@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 
 from app.models.gsc import FactGscDaily, FactGscQueryPage
 from app.models.llm_visibility import ClientLlmSettings, LlmResponse, LlmRun
-from app.models.seranking import FactSerCompetitor, FactSerRanking, FactSerSiteSummary
+from app.models.seranking import FactSerCompetitor, FactSerOwnVisibility, FactSerRanking, FactSerSiteSummary, SerSiteEngine
 from app.models.watchlist import WatchlistBucket, WatchlistKeyword
 from app.services import consulting_exec as ce
 from tests.conftest import client_header
@@ -42,7 +42,12 @@ def seed(db, client):
         FactGscQueryPage(client_id=client.id, date=date(2025, 10, 5), query="sase", raw_url="https://x/", normalized_url="https://x/", country="usa", device="DESKTOP", impressions=900, clicks=300, ctr=0, average_position=2),
         FactGscQueryPage(client_id=client.id, date=date(2026, 10, 5), query="acme sase pricing", raw_url="https://x/", normalized_url="https://x/", country="usa", device="DESKTOP", impressions=90, clicks=77, ctr=0, average_position=1),
     ])
-    db.add_all([FactSerSiteSummary(client_id=client.id, metric_date=date(2026, 7, 30), visibility_percent=10), FactSerSiteSummary(client_id=client.id, metric_date=date(2026, 10, 30), visibility_percent=12.3)])
+    # The client's own score comes from the same SE Ranking payload and engine as its peers'; the project summary
+    # (a different calculation, 0-1 here) is never compared with them.
+    db.add(SerSiteEngine(client_id=client.id, site_engine_id="s", name="Google USA", keyword_count=3))
+    db.add_all([FactSerSiteSummary(client_id=client.id, metric_date=date(2026, 10, 30), visibility_percent=0.4),
+                FactSerOwnVisibility(client_id=client.id, site_engine_id="s", metric_date=date(2026, 7, 30), visibility=10),
+                FactSerOwnVisibility(client_id=client.id, site_engine_id="s", metric_date=date(2026, 10, 30), visibility=12.3)])
     for cid, name, now in (("1", "Fortinet", 38), ("2", "Cisco", 30)):
         db.add(FactSerCompetitor(client_id=client.id, site_engine_id="s", competitor_id=cid, name=name, visibility=now, metric_date=date(2026, 10, 30)))
     db.commit()
@@ -81,6 +86,21 @@ def test_competitors_show_current_visibility_and_the_client_shows_its_three_mont
     assert rows["Cisco"]["visibility"] == 30.0 and rows["Cisco"]["change_pct"] is None and rows["Fortinet"]["ai_share_pct"] == 25.0
 
 
+def test_a_competitor_is_matched_to_its_ai_brand_by_domain_or_name_and_unmatched_ones_show_no_share(db, client_a):
+    client_a.client_name = "Acme"
+    client_a.competitor_domains = ["fortinet.com", "netskope.com"]
+    seed(db, client_a)
+    db.query(FactSerCompetitor).filter(FactSerCompetitor.client_id == client_a.id, FactSerCompetitor.competitor_id == "1").update({"name": "www.fortinet.com"})
+    for cid, name in (("3", "netskope.com"), ("4", "zscaler.com")):
+        db.add(FactSerCompetitor(client_id=client_a.id, site_engine_id="s", competitor_id=cid, name=name, visibility=20, metric_date=date(2026, 10, 30)))
+    db.commit()
+    rows = {c["name"]: c["ai_share_pct"] for c in ce.build(db, client_a, "2026-10")["competitors"]}
+    assert rows["www.fortinet.com"] == 25.0  # SE Ranking's domain, the tracker's "Fortinet"
+    assert rows["Cisco"] == 25.0  # same name on both sides
+    assert rows["netskope.com"] == 0.0  # watched by the tracker, named in no answer
+    assert rows["zscaler.com"] is None  # not watched by the tracker: unknown, not "not named"
+
+
 def test_ai_share_of_voice_is_each_vendors_share_of_all_vendor_mentions(db, client_a):
     client_a.client_name = "Acme"
     seed(db, client_a)
@@ -95,7 +115,9 @@ def test_the_headline_strip_and_clicks_by_month(db, client_a):
     out = ce.build(db, client_a, "2026-10")
     k = {x["label"]: x for x in out["kpis"]}
     assert k["Google clicks, Oct 2026"]["value"] == 800.0 and "-20% vs Oct 2025" in k["Google clicks, Oct 2026"]["sub"] and k["Google clicks, Oct 2026"]["tone"] == "bad"
-    assert k["Google visibility vs peers"]["value"] == 12.3 and "+23% over three months" in k["Google visibility vs peers"]["sub"] and "30% to 38%" in k["Google visibility vs peers"]["sub"]
+    peers = k["Google USA visibility vs peers"]
+    assert peers["value"] == 12.3 and "+23% over three months" in peers["sub"] and "30% to 38%" in peers["sub"] and "SE Ranking, Google USA" in peers["sub"]
+    assert out["rank_engine"]["name"] == "Google USA"
     assert k["AI share of voice"]["sub"].startswith("#1 of 4")
     assert k["Strongest topic"]["value"] == "SASE" and "Biggest gap: AI Security" in k["Strongest topic"]["sub"]
     assert len(out["clicks_by_month"]) == 13 and out["clicks_by_month"][-1] == {"month": "2026-10", "value": 800.0}
@@ -133,3 +155,14 @@ def test_the_executive_summary_lists_published_recommendations_as_priorities(cli
     move(client, h, rec, "approved")
     move(client, h, rec, "published")
     assert ce.build(db, client_a, "2026-10")["priorities"] == [{"title": FULL["title"], "action": FULL["action"]}]
+
+
+def test_peers_card_says_unknown_until_the_own_score_is_recorded(db, client_a):
+    client_a.client_name = "Acme"
+    seed(db, client_a)
+    db.query(FactSerOwnVisibility).delete()
+    db.commit()
+    out = ce.build(db, client_a, "2026-10")
+    peers = {x["label"]: x for x in out["kpis"]}["Google USA visibility vs peers"]
+    assert peers["value"] is None and "isn't recorded yet" in peers["sub"]
+    assert not any(c["is_self"] for c in out["competitors"])

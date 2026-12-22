@@ -158,6 +158,7 @@ export function VisibilityCards({ review, cards }: { review: Review; cards: Scor
   const bingChange = bingThen > 0 ? ((bingNow - bingThen) / bingThen) * 100 : null;
   const bingClicks = bingTerms.reduce((n, b) => n + (b.clicks.current ?? 0), 0);
   const bingPageOne = bingTerms.filter((b) => (b.impressions.current ?? 0) >= 10 && b.position.current != null && b.position.current <= 10).length;
+  const aiBefore = llm?.in_month && v.ai_runs && v.ai_runs > 1 ? "the month before" : "the run before";
   const runWhen = llm ? (llm.in_month ? (v.ai_runs && v.ai_runs > 1 ? `${v.ai_runs} runs this month, pooled` : `run of ${llm.run_date}`) : `latest run ${llm.run_date}, after this month`) : "";
   return (
     <div className="space-y-3">
@@ -173,7 +174,7 @@ export function VisibilityCards({ review, cards }: { review: Review; cards: Scor
           note="Watchlist terms with at least one Google impression this month"
           facts={[
             ["Impressions", num(v.impressions.current)],
-            ...(v.impressions_goal ? ([["Impressions goal", `${v.impressions_goal_progress_pct != null ? `${Math.round(v.impressions_goal_progress_pct)}% of ` : ""}${num(v.impressions_goal)}`]] as [string, ReactNode][]) : []),
+            ...(v.impressions_goal ? ([["Search Console impressions goal", `${v.impressions_goal_progress_pct != null ? `${Math.round(v.impressions_goal_progress_pct)}% of ` : ""}${num(v.impressions_goal)}`]] as [string, ReactNode][]) : []),
             ["Clicks from these terms", num(vis.summary.google_clicks)],
             ["On page one", `${num(v.page_one)} ${v.page_one === 1 ? "term" : "terms"}`],
           ]}
@@ -225,8 +226,9 @@ export function VisibilityCards({ review, cards }: { review: Review; cards: Scor
             label="AI discovery visibility"
             source="AI runs"
             value={rate && rate.current != null ? `${Math.round(rate.current * 100)}%` : "–"}
-            changeNote={pts == null ? undefined : pts === 0 ? "unchanged vs the run before" : `${pts > 0 ? "up" : "down"} ${Math.abs(pts)} ${Math.abs(pts) === 1 ? "point" : "points"} vs the run before`}
-            bar={v.ai_visibility_goal ? v.ai_visibility_progress_pct ?? 0 : undefined}
+            changeNote={pts == null ? undefined : pts === 0 ? `unchanged vs ${aiBefore}` : `${pts > 0 ? "up" : "down"} ${Math.abs(pts)} ${Math.abs(pts) === 1 ? "point" : "points"} vs ${aiBefore}`}
+            // Value, bar and % of target all come from the month's pooled runs (the review recomputes progress from the pooled rate).
+            bar={v.ai_visibility_goal && v.ai_visibility_progress_pct != null ? v.ai_visibility_progress_pct : undefined}
             note={v.ai_visibility_goal ? `${v.ai_visibility_progress_pct != null ? `${Math.round(v.ai_visibility_progress_pct)}% of ` : ""}${v.ai_visibility_goal}% target · ${runWhen}` : `Share of AI answers to discovery prompts that named or cited the brand · ${runWhen}`}
             facts={[
               ["Mentions", num(llm.summary.mentions.current)],
@@ -298,7 +300,7 @@ export function TrafficCards({ review, cards }: { review: Review; cards: Scoreca
         note="Visits that came from search engines"
         facts={[
           ...(mix.ai_referral ? ([["AI referrals", <>{num(mix.ai_referral.sessions)}<Delta key="d" pct={mix.ai_referral.change_pct} /></>]] as [string, ReactNode][]) : []),
-          ...(review.has_search_data ? ([["Search Console clicks", <>{num(review.search.clicks.current)}<Delta key="d" pct={pair(review.search.clicks)} />{t.clicks_goal ? <span className="ml-1.5 text-xs text-[var(--text-tertiary)]">/ {num(t.clicks_goal)}</span> : null}</>]] as [string, ReactNode][]) : []),
+          ...(review.has_search_data ? ([["Search Console clicks", <>{num(review.search.clicks.current)}<Delta key="d" pct={pair(review.search.clicks)} />{t.clicks_goal ? <span className="ml-1.5 text-xs text-[var(--text-tertiary)]">/ {num(t.clicks_goal)} Search Console clicks goal</span> : null}</>]] as [string, ReactNode][]) : []),
         ]}
       />
       <StatCard label="Other channels" source="GA4" value="" note="Sessions this month" facts={others.map((c) => [c.label, <>{num(c.sessions)}<Delta key="d" pct={c.change_pct} /></>] as [string, ReactNode])} />
@@ -309,10 +311,12 @@ export function TrafficCards({ review, cards }: { review: Review; cards: Scoreca
 export function LeadsCards({ review, cards }: { review: Review; cards: Scorecards }) {
   const c = cards.conversions;
   const prior = monthLabel(cards.previous_month).split(" ")[0];
+  const showsRevenue = review.shows_revenue ?? (review.model === "ecommerce" || review.model === "both");
   const rev = review.revenue?.status === "measured" ? review.revenue : null;
+  const revenueReason = review.revenue?.status === "unavailable" ? review.revenue.reason : "GA4 did not return revenue for this month.";
   const noun = c.noun.charAt(0).toUpperCase() + c.noun.slice(1);
   return (
-    <div className="grid gap-3 @3xl:grid-cols-2">
+    <div className={`grid gap-3 ${showsRevenue ? "@3xl:grid-cols-3" : "@3xl:grid-cols-2"}`}>
       <StatCard
         label={noun}
         source="GA4"
@@ -323,24 +327,28 @@ export function LeadsCards({ review, cards }: { review: Review; cards: Scorecard
         note={c.goal ? `${c.goal_progress_pct != null ? `${Math.round(c.goal_progress_pct)}% of ` : ""}${num(c.goal)} · goal for the period` : undefined}
         facts={c.top.map((r) => [r.label, <>{num(r.count)}<Delta key="d" pct={r.change_pct} /></>] as [string, ReactNode])}
       />
-      {rev ? (
-        <StatCard
-          label="Revenue"
-          source="GA4"
-          value={money(rev.revenue.current)}
-          change={rev.revenue.change_pct}
-          changeNote={rev.revenue.previous != null ? `vs ${prior} · was ${money(rev.revenue.previous)}` : undefined}
-          facts={[["Through organic search", money(rev.organic_revenue.current)]]}
-        />
-      ) : (
-        <StatCard
-          label="Lead rate"
-          source="GA4 · visits with a lead"
-          value={review.conversion_rate.current == null ? "–" : `${num(review.conversion_rate.current, 2)}%`}
-          change={review.conversion_rate.change_pct}
-          changeNote={review.conversion_rate.previous != null ? `vs ${prior} · was ${num(review.conversion_rate.previous, 2)}%` : undefined}
-        />
-      )}
+      <StatCard
+        label="Lead rate"
+        source="GA4 · visits with a lead"
+        value={review.conversion_rate.current == null ? "–" : `${num(review.conversion_rate.current, 2)}%`}
+        change={review.conversion_rate.change_pct}
+        changeNote={review.conversion_rate.previous != null ? `vs ${prior} · was ${num(review.conversion_rate.previous, 2)}%` : undefined}
+        note={review.conversion_rate.current == null ? review.conversion_rate_reason ?? undefined : undefined}
+      />
+      {showsRevenue ? (
+        rev ? (
+          <StatCard
+            label="GA4 purchase revenue"
+            source="GA4"
+            value={money(rev.revenue.current)}
+            change={rev.revenue.change_pct}
+            changeNote={rev.revenue.previous != null ? `vs ${prior} · was ${money(rev.revenue.previous)}` : undefined}
+            facts={[["Through organic search", money(rev.organic_revenue.current)]]}
+          />
+        ) : (
+          <StatCard label="GA4 purchase revenue" source="GA4" value="–" note={revenueReason} />
+        )
+      ) : null}
     </div>
   );
 }

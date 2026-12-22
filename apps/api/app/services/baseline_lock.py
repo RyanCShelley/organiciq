@@ -178,6 +178,11 @@ def lock(db: Session, client: Client, user_email: str, request: BaselineLockRequ
     if result["source"]["type"] == "ga4":
         used = result["source"]["lead_events"]
         lead_change = lead_conversions.diff(db, client.id, used)
+        if lead_change.get("engagement"):
+            raise ValueError(
+                f"{', '.join(lead_change['engagement'])} is marked as engagement, which never counts as a lead. "
+                "Take it out of this baseline's events, or change its type in conversion settings if it is a lead."
+            )
         if lead_change["add"] or lead_change["remove"]:
             if not request.sync_lead_conversions:
                 raise ValueError(
@@ -195,6 +200,9 @@ def lock(db: Session, client: Client, user_email: str, request: BaselineLockRequ
             + "; ".join(f"{flag['code']} — {flag['message']}" for flag in open_blockers)
         )
 
+    from app.services import lead_remeasure
+
+    measured_before = lead_remeasure.events_to_measure(db, client)
     if lead_change and (lead_change["add"] or lead_change["remove"]):
         lead_conversions.sync(db, client.id, used)
 
@@ -310,7 +318,10 @@ def lock(db: Session, client: Client, user_email: str, request: BaselineLockRequ
         rate_goal.thresholds = {**(rate_goal.thresholds or {}), "target_session_lead_rate_pct": request.target_lead_rate_pct}
         # Keep the chosen target with the frozen version as well as live settings.
         row.snapshot = {**row.snapshot, "target_session_lead_rate_pct": request.target_lead_rate_pct}
-    client_service.update_client(db, client, ClientUpdate(**update))
+    client_service.update_client(db, client, ClientUpdate(**update))  # commits
+    # New lead events: the stored history was measured with the old ones. Queue the re-pull (after the
+    # lock is saved); lead rates read "remeasuring" until it lands.
+    remeasure = lead_remeasure.queue_if_changed(db, client, measured_before, "Baseline lock changed the lead events")
 
     return {
         "version": _summary(row),
@@ -320,4 +331,5 @@ def lock(db: Session, client: Client, user_email: str, request: BaselineLockRequ
         "goal_set_by_lock": request.monthly_lead_goal is None,
         "target_lead_rate_pct": lead_rate_target(db, client.id),
         "pillar_goals": pillar_goals,
+        "lead_remeasure": remeasure,
     }

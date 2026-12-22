@@ -160,7 +160,7 @@ export type ExecCompetitor = { name: string; is_self: boolean; visibility: numbe
 export type ExecData = {
   month: string; brand: string; kpis: ExecKpi[];
   clicks_by_month: { month: string; value: number | null }[]; clicks_year_ago_month: string;
-  competitors: ExecCompetitor[]; topics: ExecTopic[];
+  competitors: ExecCompetitor[]; topics: ExecTopic[]; rank_engine?: import("@/lib/review").RankEngine | null;
   ai_vendors: { name: string; share_pct: number | null; is_self: boolean }[]; ai_runs: number; ai_run_dates: string[];
   site_health?: SiteHealthSummary | null; priorities: { title: string; action: string }[]; about: string[]; sources: string[];
 };
@@ -194,7 +194,7 @@ export type Performance = {
   outcomes: { conversions: OutcomeCard | null; visibility: OutcomeCard | null; traffic: OutcomeCard | null };
   google_clicks: { value: number | null; vs_previous: number | null; vs_last_year: number | null };
   key_actions: { rows: { label: string; count: number; previous: number; change_pct: number | null; last_year: number | null }[]; total: { count: number; previous: number; change_pct: number | null } | null; has_definitions: boolean };
-  rankings: { checked_from: string | null; checked_to: string | null; coverage: { tracked: number } | null; rows: { keyword: string; volume: number | null; start: number | null; end: number | null; change: number | null; state: string }[] };
+  rankings: { checked_from: string | null; checked_to: string | null; coverage: { tracked: number } | null; engine?: import("@/lib/review").RankEngine | null; rows: { keyword: string; volume: number | null; start: number | null; end: number | null; change: number | null; state: string }[] };
   channels: { key: string; label: string; sessions: number; share_pct: number | null; previous: number; change_pct: number | null }[];
   all_visits: number | null;
   landing_pages: { page: string; sessions: number; previous: number | null; change_pct: number | null; key_actions: number }[];

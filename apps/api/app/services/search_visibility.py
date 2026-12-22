@@ -31,7 +31,7 @@ from app.services.page_signals import (
     rival_core_vocab_from_pages,
 )
 from app.services.review_visibility import MIN_IMPRESSIONS_FOR_POSITION, _bing, _google, key_of
-from app.services.rank_engine import describe as describe_engine, on_primary
+from app.services.rank_engine import describe as describe_engine, on_primary, ranked as ser_ranked
 
 #: Sources further apart than this many positions are said to disagree.
 DISAGREE_BY = 5
@@ -118,7 +118,7 @@ def _ser(db: Session, client: Client, keys: list[str], start: date, end: date) -
         FactSerRanking.client_id == client.id, on_primary(db, client.id, FactSerRanking.site_engine_id), FactSerRanking.date.in_([first, last]), q.in_(keys)
     ):
         item = out.setdefault(key_of(k), {"start": None, "end": None, "volume": None, "url": None, "from": first.isoformat(), "to": last.isoformat()})
-        p = float(pos) if pos else None  # 0 or missing: not ranking
+        p = ser_ranked(pos)  # 0, missing or beyond 100 (SE Ranking's 101): not ranking
         if day == first:
             item["start"] = p
         if day == last:
@@ -760,8 +760,11 @@ def build(db: Session, client: Client, start: date, end: date, bucket_id: str | 
     def totals(source: dict[str, dict]) -> dict[str, Any]:
         shown = [v for v in source.values() if (v.get("impressions") or 0) > 0]
         imp = sum(v["impressions"] for v in shown)
-        pos_imp = sum(v["impressions"] for v in shown if v.get("position") is not None)
-        weighted = sum((v["position"] or 0) * v["impressions"] for v in shown if v.get("position") is not None)
+        # Impression-weighted over the positions the screen believes (enough impressions behind them): the same
+        # basis as each term's position, so the headline and its change agree with the table.
+        placed = [v for v in shown if _believed(v) is not None]
+        pos_imp = sum(v["impressions"] for v in placed)
+        weighted = sum(_believed(v) * v["impressions"] for v in placed)
         page_one = sum(1 for v in shown if _believed(v) is not None and _believed(v) <= 10)
         return {"showing": len(shown), "page_one": page_one, "clicks": round(sum(v["clicks"] for v in shown)), "impressions": round(imp), "position": round(weighted / pos_imp, 1) if pos_imp else None}
 
