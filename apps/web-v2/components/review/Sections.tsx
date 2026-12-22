@@ -202,7 +202,11 @@ export function VisibilityCards({ review, cards }: { review: Review; cards: Scor
           unit={rank ? `of ${num(rank.tracked)} terms` : undefined}
           changeNote={rank ? `in Google's top 100 on ${new Date(`${rank.checked_on}T00:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" })}` : undefined}
           bar={rank ? pctOf(rank.ranked, rank.tracked) : undefined}
-          note={rank ? "Daily check at a fixed location" : "No SE Ranking checks this month."}
+          note={
+            rank
+              ? `Daily check at a fixed location${rank.engine ? ` · ${rank.engine.name ?? `engine ${rank.engine.site_engine_id}`}` : ""}${rank.engine?.other_engines ? ` (${rank.engine.other_engines} other engine${rank.engine.other_engines === 1 ? "" : "s"} not shown)` : ""}`
+              : "No SE Ranking checks this month."
+          }
           facts={
             rank
               ? [

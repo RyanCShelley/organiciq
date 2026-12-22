@@ -25,6 +25,7 @@ from app.models.seranking import FactSerRanking
 from app.models.site_health import SiteHealthSnapshot
 from app.models.watchlist import WatchlistKeyword
 from app.services import lead_conversions, lead_exclusions
+from app.services.rank_engine import on_primary
 
 
 def _pair(val_30d: float, val_90d: float) -> dict[str, float]:
@@ -117,7 +118,7 @@ def _watchlist_pillar(db: Session, client_id: Any, end_date: date) -> dict[str, 
     paired = sum(1 for kw in keywords if (kw.paired_ai_prompt or "").strip())
     latest_date = (
         db.query(func.max(FactSerRanking.date))
-        .filter(FactSerRanking.client_id == client_id, FactSerRanking.date <= end_date)
+        .filter(FactSerRanking.client_id == client_id, on_primary(db, client_id, FactSerRanking.site_engine_id), FactSerRanking.date <= end_date)
         .scalar()
     )
     ranked = top_3 = top_10 = 0
@@ -125,7 +126,7 @@ def _watchlist_pillar(db: Session, client_id: Any, end_date: date) -> dict[str, 
     if latest_date is not None:
         ranks = (
             db.query(FactSerRanking.position)
-            .filter(FactSerRanking.client_id == client_id, FactSerRanking.date == latest_date)
+            .filter(FactSerRanking.client_id == client_id, on_primary(db, client_id, FactSerRanking.site_engine_id), FactSerRanking.date == latest_date)
             .all()
         )
         # 0 and 101 both mean "not in the top 100" (decision_measurements.keyword_readings); neither is a rank.

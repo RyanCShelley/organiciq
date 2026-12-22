@@ -22,6 +22,7 @@ from app.models.seranking import (
     FactSerKeyword,
     FactSerSiteSummary,
 )
+from app.services.rank_engine import on_primary
 
 CHANNEL_LABELS: dict[OrganicChannel, str] = {
     OrganicChannel.ORGANIC_SEARCH: "Organic Search",
@@ -847,6 +848,7 @@ def _search_sov(
         db.query(FactSerCompetitor)
         .filter(
             FactSerCompetitor.client_id == client_id,
+            on_primary(db, client_id, FactSerCompetitor.site_engine_id),
             FactSerCompetitor.metric_date.isnot(None),
             FactSerCompetitor.metric_date >= start,
             FactSerCompetitor.metric_date <= end,

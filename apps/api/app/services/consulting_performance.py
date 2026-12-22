@@ -21,6 +21,7 @@ from app.models.ga4 import FactGa4Event, FactGa4Traffic
 from app.models.gsc import FactGscDaily
 from app.models.seranking import FactSerRanking
 from app.services import bi, monthly_review, review_scorecards
+from app.services.rank_engine import on_primary
 
 AI_NAMES = (("chatgpt", "ChatGPT"), ("openai", "ChatGPT"), ("gemini", "Gemini"), ("perplexity", "Perplexity"), ("copilot", "Copilot"), ("claude", "Claude"), ("anthropic", "Claude"))
 RANK_ROWS = 15
@@ -75,10 +76,10 @@ def _key_actions(db: Session, client: Client, month: str, defs: dict[str, str]) 
 def _top10(db: Session, client: Client, month: str) -> int | None:
     """Tracked keywords in Google's top 10 on the last day the rank tracker checked in the month."""
     first, last = _month_bounds(month)
-    day = db.query(func.max(FactSerRanking.date)).filter(FactSerRanking.client_id == client.id, FactSerRanking.date >= first, FactSerRanking.date <= last).scalar()
+    day = db.query(func.max(FactSerRanking.date)).filter(FactSerRanking.client_id == client.id, on_primary(db, client.id, FactSerRanking.site_engine_id), FactSerRanking.date >= first, FactSerRanking.date <= last).scalar()
     if day is None:
         return None
-    positions = [float(p or 0) for (p,) in db.query(FactSerRanking.position).filter(FactSerRanking.client_id == client.id, FactSerRanking.date == day)]
+    positions = [float(p or 0) for (p,) in db.query(FactSerRanking.position).filter(FactSerRanking.client_id == client.id, on_primary(db, client.id, FactSerRanking.site_engine_id), FactSerRanking.date == day)]
     return sum(1 for p in positions if 0 < p <= 10)
 
 

@@ -61,7 +61,10 @@ export type RankCheck = {
   top10: number;
   best: { keyword: string; position: number } | null;
   biggest_drop: { keyword: string; from: number; to: number } | null;
+  /** The one SE Ranking engine these ranks come from (a client can track several). */
+  engine?: RankEngine | null;
 };
+export type RankEngine = { site_engine_id: string; name: string | null; other_engines: number };
 export type Scorecards = {
   reads?: { visibility: string | null; traffic: string | null; conversions: string | null };
   month: string;

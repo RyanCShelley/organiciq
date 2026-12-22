@@ -593,3 +593,24 @@ class FactSerpFeature(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class SerSiteEngine(Base):
+    """A search engine the client's SE Ranking project tracks, with its name ("Google USA").
+
+    Rankings, keywords and competitors are stored per `site_engine_id`, which says nothing on its own. Readings that
+    group by keyword use one engine per client (services/rank_engine.py), and this is how it is chosen and labelled.
+    """
+
+    __tablename__ = "ser_site_engines"
+    __table_args__ = (UniqueConstraint("client_id", "site_engine_id", name="uq_ser_site_engines_grain"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    client_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("clients.id"), nullable=False)
+    site_engine_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    search_engine_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    region_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    keyword_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    raw: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

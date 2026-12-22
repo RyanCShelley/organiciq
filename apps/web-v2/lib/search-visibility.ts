@@ -95,6 +95,8 @@ export type Sv = {
   all_search: SvAllSearch;
   buckets: { id: string; name: string }[];
   terms_total: number;
+  /** The one SE Ranking engine the rank checks come from. */
+  rank_engine?: { site_engine_id: string; name: string | null; other_engines: number } | null;
   now: SvTotals;
   before: SvTotals;
   bing_now: SvTotals;
