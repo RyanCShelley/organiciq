@@ -12,7 +12,7 @@ def test_launch_projection_matches_calculator_shape():
         monthly_gsc_clicks=400,
         ai_visibility_pct=20,
     )
-    assert result["baseline_lead_rate_pct"] == 1.5
+    assert result["baseline_leads_per_100_visits"] == 1.5
     assert result["checkpoints"][0]["monthly_leads"] == 15.0
     assert result["checkpoints"][0]["monthly_gsc_impressions"] == 10000.0
     assert result["checkpoints"][0]["monthly_gsc_clicks"] == 400.0
@@ -38,7 +38,7 @@ def test_high_starting_cvr_tapers_with_diminishing_returns():
         monthly_gsc_clicks=461,
         ai_visibility_pct=40,
     )
-    cvr_12 = high["checkpoints"][-1]["lead_rate_pct"]
+    cvr_12 = high["checkpoints"][-1]["leads_per_100_visits"]
     assert 6.4 < cvr_12 < 7.0
     assert high["checkpoints"][-1]["monthly_sessions"] == round(3396 * 1.10, 2)
     assert high["suggested_monthly_traffic_goal"] == round(3396 * 1.10)

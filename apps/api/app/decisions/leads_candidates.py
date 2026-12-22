@@ -8,8 +8,8 @@ From the plan, which tested this on 54 live sites:
 - Pages with 50+ sessions over the quarter qualify. They are ranked by **missed conversions**:
   sessions x (the site's median conversion rate - the page's rate).
 - A page's conversion rate is the app's one lead rate: visits that landed on the page and produced at
-  least one lead, divided by its visits. GA4 measures the visits with a lead (a visit with two form
-  fills counts once); the conversions column is the lead count, test leads excluded.
+  least one lead, divided by its visits (services/lead_rate: a visit with two form fills counts once); the
+  conversions column is the lead count, test leads excluded.
 - **Strong**: the page is in the worst quartile of its site on both conversion and engagement, with 100+
   sessions. Everything else that qualifies stays on the list as **possible**, with the reason.
 - Bounce rate is not shown: it is 100% minus engagement.
@@ -37,7 +37,7 @@ from app.models.client import Client
 from app.models.ga4 import FactGa4Event, FactGa4Traffic
 from app.models.watchlist import WatchlistBucket, WatchlistKeyword
 from app.services.lead_exclusions import not_excluded
-from app.services.lead_measurements import lead_sessions_by_page
+from app.services import lead_rate
 
 LIST_SIZE = 20
 PAGE_MIN_SESSIONS = 10.0
@@ -122,24 +122,23 @@ def build(db: Session, client: Client, month: str, bucket_id: UUID | None = None
         .group_by(FactGa4Event.normalized_url)
         .all()
     }
-    measured = lead_sessions_by_page(db, client, start, end)
-    if measured.get("status") != "measured":
+    rates = lead_rate.grouped(db, client.id, start, end, FactGa4Traffic.normalized_url)
+    if traffic and not all(r.measured for u, r in rates.items() if u in traffic and r.sessions > 0):
         return {
             **base,
             "scope": chosen.name if chosen else "the whole site",
             "bucket": None if chosen is None else {"id": str(chosen.id), "name": chosen.name},
-            "unavailable": measured.get("reason") or "Visits with a lead could not be measured.",
+            "unavailable": lead_rate.NOT_MEASURED,
             "candidates": [],
             "all_pages": [],
             "all_pages_total": 0,
             "counts": {"strong": 0, "possible": 0, "listed": 0, "found": 0},
             "notes": [],
         }
-    lead_visits = {u: float(n) for u, n in (measured.get("by_page") or {}).items()}
 
     def visits_with_lead(url: str, sessions: float) -> float:
-        # Separate GA4 reports can disagree by a visit or two; a page never converts more visits than it had.
-        return min(lead_visits.get(url, 0.0), sessions)
+        r = rates.get(url)
+        return float(r.lead_sessions or 0) if r is not None else 0.0
 
     # The site's norm comes from every qualifying page, not only the ones in a chosen bucket.
     qualifying = {u: v for u, v in traffic.items() if v[0] >= PAGE_MIN_SESSIONS and is_real_page(u)}

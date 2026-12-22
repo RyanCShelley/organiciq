@@ -8,6 +8,8 @@ export type BiChannel = {
   conversions: number;
   conversions_before: number;
   conversion_rate: number | null;
+  /** Visits with a lead ÷ visits (%); null until measured. */
+  lead_rate?: number | null;
 };
 
 export type BiPage = {
@@ -17,6 +19,8 @@ export type BiPage = {
   avg_seconds: number | null;
   conversions: number;
   conversion_rate: number | null;
+  /** Visits with a lead ÷ visits (%); null until measured. */
+  lead_rate?: number | null;
 };
 
 export type BiKeyword = {

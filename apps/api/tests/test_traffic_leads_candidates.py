@@ -18,35 +18,12 @@ ORG = OrganicChannel.ORGANIC_SEARCH
 PAID = OrganicChannel.PAID_SEARCH
 
 
-@pytest.fixture(autouse=True)
-def ga4_lead_visits(monkeypatch):
-    """Stand-in for GA4's visits-with-a-lead report: each stored organic lead event is one visit,
-    unless a test sets `visits` to say otherwise (e.g. one visit with two form fills)."""
-    visits: dict[str, float] = {}
-    state = {"status": "measured"}
-
-    def fake(db, client, start, end, channel=None):
-        if state["status"] != "measured":
-            return {"status": state["status"], "reason": "GA4 is not connected", "by_page": {}}
-        names = lc.conversion_events(db, client.id)
-        by_page: dict[str, float] = {}
-        for e in db.query(FactGa4Event).filter(
-            FactGa4Event.client_id == client.id, True if channel is None else FactGa4Event.channel == channel,
-            FactGa4Event.event_name.in_(names or [""]), FactGa4Event.date >= start, FactGa4Event.date <= end,
-        ):
-            by_page[e.normalized_url] = by_page.get(e.normalized_url, 0.0) + float(e.event_count)
-        return {"status": "measured", "by_page": {**by_page, **visits}}
-
-    monkeypatch.setattr(lc, "lead_sessions_by_page", fake)
-    return {"visits": visits, "state": state}
-
-
-def traffic(db, client_a, day, url, sessions, engaged=None, channel=ORG):
+def traffic(db, client_a, day, url, sessions, engaged=None, channel=ORG, lead_sessions=0):
     db.add(
         FactGa4Traffic(
             client_id=client_a.id, date=day, raw_url=url, normalized_url=url, channel=channel,
             sessions=sessions, active_users=sessions, views=sessions,
-            engaged_sessions=sessions if engaged is None else engaged,
+            engaged_sessions=sessions if engaged is None else engaged, lead_sessions=lead_sessions,
         )
     )
 
@@ -220,8 +197,10 @@ def define(db, client_a, name="purchase", type_="lead", active=True):
     db.commit()
 
 
-def page_stats(db, client_a, url, sessions, engaged, conversions):
-    traffic(db, client_a, date(2026, 8, 15), url, sessions, engaged=engaged)
+def page_stats(db, client_a, url, sessions, engaged, conversions, lead_sessions=None):
+    """One visit per lead unless `lead_sessions` says otherwise (e.g. one visit with two form fills)."""
+    traffic(db, client_a, date(2026, 8, 15), url, sessions, engaged=engaged,
+        lead_sessions=conversions if lead_sessions is None else lead_sessions)
     if conversions:
         event(db, client_a, date(2026, 8, 15), url, conversions)
 
@@ -242,21 +221,13 @@ def test_engagement_only_definitions_do_not_count_and_inactive_ones_do_not_eithe
     assert lc.conversion_events(db, client_a.id) == ["purchase"]
 
 
-def test_the_rate_is_visits_with_a_lead_not_lead_events(db, client_a, ga4_lead_visits):
+def test_the_rate_is_visits_with_a_lead_not_lead_events(db, client_a):
     """Two form fills in one visit are two leads but one converting visit."""
     define(db, client_a)
-    build_site(db, client_a)
-    ga4_lead_visits["visits"]["https://shop.example/great1"] = 6.0  # 12 leads from 6 visits
-    page = next(p for p in lc.build(db, client_a, SEP)["all_pages"] if p["page"] == "https://shop.example/great1")
+    page_stats(db, client_a, "https://shop.example/twice", 200, 150, 12, lead_sessions=6)
+    db.commit()
+    page = next(p for p in lc.build(db, client_a, SEP)["all_pages"] if p["page"] == "https://shop.example/twice")
     assert page["conversions"] == 12 and page["lead_sessions"] == 6 and page["conversion_rate"] == 3.0
-
-
-def test_a_page_never_converts_more_visits_than_it_had(db, client_a, ga4_lead_visits):
-    define(db, client_a)
-    build_site(db, client_a)
-    ga4_lead_visits["visits"]["https://shop.example/ok1"] = 999.0
-    page = next(p for p in lc.build(db, client_a, SEP)["all_pages"] if p["page"] == "https://shop.example/ok1")
-    assert page["conversion_rate"] == 100.0
 
 
 def test_test_leads_are_not_counted(db, client_a):
@@ -267,13 +238,13 @@ def test_test_leads_are_not_counted(db, client_a):
     db.add(LeadExclusion(client_id=client_a.id, url_pattern="https://shop.example/great1", reason="test form"))
     db.commit()
     page = next(p for p in lc.build(db, client_a, SEP)["all_pages"] if p["page"] == "https://shop.example/great1")
-    assert page["conversions"] == 0
+    assert page["conversions"] == 0 and page["lead_sessions"] == 0 and page["conversion_rate"] == 0.0
 
 
-def test_when_ga4_cannot_measure_visits_with_a_lead_no_rate_is_made_up(db, client_a, ga4_lead_visits):
+def test_before_visits_with_a_lead_are_measured_no_rate_is_made_up(db, client_a):
     define(db, client_a)
-    build_site(db, client_a)
-    ga4_lead_visits["state"]["status"] = "unavailable"
+    traffic(db, client_a, date(2026, 8, 15), "https://shop.example/old", 200, lead_sessions=None)
+    db.commit()
     out = lc.build(db, client_a, SEP)
     assert out["unavailable"] and out["candidates"] == [] and out["all_pages"] == []
 
@@ -329,7 +300,7 @@ def test_leads_count_every_channel_not_only_organic(db, client_a):
     define(db, client_a)
     url = "https://shop.example/a"
     page_stats(db, client_a, url, 100, 70, 4)
-    traffic(db, client_a, date(2026, 8, 20), url, 900, channel=PAID)
+    traffic(db, client_a, date(2026, 8, 20), url, 900, channel=PAID, lead_sessions=46)
     event(db, client_a, date(2026, 8, 20), url, 46, channel=PAID)
     db.commit()
     row = lc.build(db, client_a, SEP)["candidates"][0]

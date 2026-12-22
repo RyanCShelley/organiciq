@@ -92,12 +92,12 @@ function toCsv(data: Bi, noEvents: boolean) {
   const q = (v: string | number | null) => `"${String(v ?? "").replace(/"/g, '""')}"`;
   const rows: (string | number | null)[][] = [
     ["Channels", data.from, data.to],
-    ["Channel", "Visits", "Visits before", "Engaged %", "Avg seconds", "Key actions", "Key actions per 100 visits"],
-    ...data.channels.map((c) => [c.label, c.sessions, c.sessions_before, c.engagement_rate, c.avg_seconds, noEvents ? null : c.conversions, noEvents ? null : c.conversion_rate]),
+    ["Channel", "Visits", "Visits before", "Engaged %", "Avg seconds", "Key actions", "Lead rate %"],
+    ...data.channels.map((c) => [c.label, c.sessions, c.sessions_before, c.engagement_rate, c.avg_seconds, noEvents ? null : c.conversions, noEvents ? null : c.lead_rate ?? null]),
     [],
     ["Landing pages"],
-    ["Page", "Visits", "Engaged %", "Avg seconds", "Key actions", "Key actions per 100 visits"],
-    ...data.pages.map((p) => [p.url, p.sessions, p.engagement_rate, p.avg_seconds, noEvents ? null : p.conversions, noEvents ? null : p.conversion_rate]),
+    ["Page", "Visits", "Engaged %", "Avg seconds", "Key actions", "Lead rate %"],
+    ...data.pages.map((p) => [p.url, p.sessions, p.engagement_rate, p.avg_seconds, noEvents ? null : p.conversions, noEvents ? null : p.lead_rate ?? null]),
     [],
     ["Keywords", data.keywords.from, data.keywords.to],
     ["Keyword", "Searches per month", "Start position", "End position", "AI prompt", "Platforms citing", "Platforms naming"],
@@ -522,7 +522,7 @@ export function BusinessIntelligence({ client, from, to, channel, data, error, a
               <h3 className="px-5 pt-4 text-sm font-semibold">Engagement by channel</h3>
               <div className="overflow-x-auto">
                 <table className="mt-2 w-full text-sm">
-                  <thead><tr><th className={th}>Channel</th><th className={th}>Visits</th><th className={th}>Engaged</th><th className={th}>Time per visit</th><th className={th}>Key actions</th><th className={th}>Per 100 visits</th></tr></thead>
+                  <thead><tr><th className={th}>Channel</th><th className={th}>Visits</th><th className={th}>Engaged</th><th className={th}>Time per visit</th><th className={th}>Key actions</th><th className={th}>Lead rate</th></tr></thead>
                   <tbody>
                     {data.channels.map((c) => (
                       <tr key={c.channel} className="border-t border-[var(--border)]">
@@ -531,7 +531,7 @@ export function BusinessIntelligence({ client, from, to, channel, data, error, a
                         <td className={td}>{pct(c.engagement_rate)}</td>
                         <td className={td}>{duration(c.avg_seconds)}</td>
                         <td className={td}>{noEvents ? "–" : num(c.conversions)}</td>
-                        <td className={td}>{noEvents ? "–" : per100(c.conversion_rate)}</td>
+                        <td className={td}>{noEvents ? "–" : pct(c.lead_rate)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -550,7 +550,7 @@ export function BusinessIntelligence({ client, from, to, channel, data, error, a
               <p className="px-5 text-xs text-[var(--text-tertiary)]">The 25 busiest pages people arrive on. Time is engaged time per visit; pages with the least time are where visits leave soonest.</p>
               <div className="overflow-x-auto">
                 <table className="mt-2 w-full text-sm">
-                  <thead><tr><th className={th}>Page</th><th className={th}>Visits</th><th className={th}>Engaged</th><th className={th}>Time per visit</th><th className={th}>Key actions</th><th className={th}>Per 100 visits</th></tr></thead>
+                  <thead><tr><th className={th}>Page</th><th className={th}>Visits</th><th className={th}>Engaged</th><th className={th}>Time per visit</th><th className={th}>Key actions</th><th className={th}>Lead rate</th></tr></thead>
                   <tbody>
                     {data.pages.map((p) => (
                       <tr key={p.url} className="border-t border-[var(--border)]">
@@ -559,7 +559,7 @@ export function BusinessIntelligence({ client, from, to, channel, data, error, a
                         <td className={td}>{pct(p.engagement_rate)}</td>
                         <td className={td}>{duration(p.avg_seconds)}</td>
                         <td className={td}>{noEvents ? "–" : num(p.conversions)}</td>
-                        <td className={td}>{noEvents || p.conversion_rate == null ? "–" : p.conversion_rate.toFixed(1)}</td>
+                        <td className={td}>{noEvents ? "–" : pct(p.lead_rate)}</td>
                       </tr>
                     ))}
                     {data.pages.length === 0 ? <tr><td colSpan={6} className="px-5 py-4 text-[var(--text-secondary)]">No pages for this range.</td></tr> : null}

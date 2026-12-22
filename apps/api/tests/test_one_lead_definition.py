@@ -68,9 +68,9 @@ def test_the_lead_rate_measures_the_same_events_and_is_never_a_made_up_zero(db, 
     db.commit()
     m = session_lead_measurement(db, client_a, DAY, DAY)
     assert m["lead_events"] == ["generate_lead", "phone_click"]
-    assert m["conversion_rate_pct"] is None and m["status"] == "unavailable"  # no GA4 property in the test
+    assert m["conversion_rate_pct"] is None and m["status"] == "no_sessions"  # no visits stored in the test
     t = bi.with_lead_rate(db, client_a, {"sessions": 100, "conversions": 8}, DAY, DAY)
-    assert t["lead_rate"] is None and t["lead_rate_status"] == "unavailable" and t["lead_rate_reason"]
+    assert t["lead_rate"] is None and t["lead_rate_status"] == "no_sessions" and t["lead_rate_reason"]
 
 
 def test_the_review_lead_rate_is_visits_with_a_lead_not_events_per_visit():

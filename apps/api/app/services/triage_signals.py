@@ -485,7 +485,10 @@ def lead_signals(db: Session, client: Client, *, today: date) -> LeadSignals:
     measured = measure(db, client, end=today)["leads"]
     lead_rate = measured["rate_pct"]
 
-    baseline = None  # Existing baselines use event counts, not converting sessions.
+    # Baselines locked from method v2 measure the same lead rate; older ones stored leads per 100 visits.
+    from app.services.dashboard import _baseline_rate_is_lead_rate
+
+    baseline = client.baseline_lead_rate_pct if _baseline_rate_is_lead_rate(client) else None
 
     tofu_share, next_step_blocked_by = _next_step(db, client, month_start, today)
 

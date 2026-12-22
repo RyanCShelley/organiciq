@@ -189,6 +189,9 @@ def ai_mentions(db: Session, client: Client, end: date) -> dict[str, Any] | None
     return {**now, "mention_rate_before": before and before["mention_rate"], "cited_rate_before": before and before["cited_rate"], "date_before": before and before["date"]}
 
 
+from app.services import lead_rate  # noqa: E402
+
+
 def previous_range(start: date, end: date) -> tuple[date, date]:
     days = (end - start).days + 1
     return start - timedelta(days=days), start - timedelta(days=1)
@@ -201,6 +204,7 @@ def channels(db: Session, client: Client, start: date, end: date, events: list[s
     before = _traffic_by(db, client, ps, pe, FactGa4Traffic.channel)
     conv = _events_by(db, client, start, end, FactGa4Event.channel, events)
     conv_before = _events_by(db, client, ps, pe, FactGa4Event.channel, events)
+    rates = lead_rate.grouped(db, client.id, start, end, FactGa4Traffic.channel) if events else {}
     out = []
     for channel, t in now.items():
         c = conv.get(channel, 0.0)
@@ -215,6 +219,7 @@ def channels(db: Session, client: Client, start: date, end: date, events: list[s
                 "conversions": round(c),
                 "conversions_before": round(conv_before.get(channel, 0.0)),
                 "conversion_rate": _rate(c, t["sessions"]),
+                "lead_rate": _lead_rate(rates.get(channel)),
             }
         )
     out.sort(key=lambda r: -r["sessions"])
@@ -231,6 +236,8 @@ def landing_pages(db: Session, client: Client, start: date, end: date, events: l
         extra_t, extra_e = [FactGa4Traffic.channel == chosen], [FactGa4Event.channel == chosen]
     now = _traffic_by(db, client, start, end, FactGa4Traffic.normalized_url, extra_t)
     conv = _events_by(db, client, start, end, FactGa4Event.normalized_url, events, extra_e)
+    rates = (lead_rate.grouped(db, client.id, start, end, FactGa4Traffic.normalized_url,
+        channel=OrganicChannel(channel) if channel else None) if events else {})
     out = []
     for url, t in sorted(now.items(), key=lambda kv: -kv[1]["sessions"])[:PAGES_SHOWN]:
         c = conv.get(url, 0.0)
@@ -242,9 +249,15 @@ def landing_pages(db: Session, client: Client, start: date, end: date, events: l
                 "avg_seconds": _avg_seconds(t),
                 "conversions": round(c),
                 "conversion_rate": _rate(c, t["sessions"]),
+                "lead_rate": _lead_rate(rates.get(url)),
             }
         )
     return out
+
+
+def _lead_rate(r) -> float | None:
+    """Visits with a lead ÷ visits as a percentage (services/lead_rate), None when not measured."""
+    return None if r is None or r.rate_pct is None else round(r.rate_pct, 1)
 
 
 def _coverage(positions: list[float | None]) -> dict[str, int]:

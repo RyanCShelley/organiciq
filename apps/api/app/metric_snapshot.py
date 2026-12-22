@@ -65,6 +65,7 @@ def _num(value: Any) -> float | None:
 
 
 def _ga4(db: Session, client: Client, first: date, last: date) -> dict[str, Any]:
+    from app.services import lead_rate
     from app.services.lead_conversions import counted_events
     from app.services.lead_exclusions import not_excluded
 
@@ -90,6 +91,12 @@ def _ga4(db: Session, client: Client, first: date, last: date) -> dict[str, Any]
         "lead_events": events,
         "leads": _num(sum(v or 0 for v in leads_by_channel.values())) if events else None,
         "leads_by_channel": leads_by_channel,
+        # Visits with a lead ÷ visits (services/lead_rate): None until GA4 history is re-pulled with it.
+        "lead_rate_pct": _num(lead_rate.measure(db, client.id, first, last).rate_pct) if events else None,
+        "lead_rate_by_channel": {
+            (c.value if hasattr(c, "value") else str(c)): _num(r.rate_pct)
+            for c, r in lead_rate.grouped(db, client.id, first, last, FactGa4Traffic.channel).items()
+        } if events else {},
     }
 
 
@@ -157,7 +164,7 @@ def export_raw(db: Session, client: Client, months: list[str], folder: Path) -> 
     folder.mkdir(parents=True, exist_ok=True)
     written = []
     for model, columns in (
-        (FactGa4Traffic, ("date", "normalized_url", "session_source", "session_medium", "channel", "sessions", "engaged_sessions", "views")),
+        (FactGa4Traffic, ("date", "normalized_url", "session_source", "session_medium", "channel", "sessions", "engaged_sessions", "views", "lead_sessions")),
         (FactGa4Event, ("date", "normalized_url", "session_source", "session_medium", "channel", "event_name", "event_count")),
     ):
         path = folder / f"{model.__tablename__}.csv"

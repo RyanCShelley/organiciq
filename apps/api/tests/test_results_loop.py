@@ -132,7 +132,7 @@ def test_the_page_lead_rate_needs_a_declared_lead_event(db: Session, client_a: C
     assert "counted as a lead" in (found.missing or "")
 
 
-def test_the_page_lead_rate_is_leads_over_managed_sessions(db: Session, client_a: Client):
+def test_the_page_lead_rate_is_visits_with_a_lead_over_visits(db: Session, client_a: Client):
     db.add(
         ConversionDefinition(
             client_id=client_a.id,
@@ -152,6 +152,7 @@ def test_the_page_lead_rate_is_leads_over_managed_sessions(db: Session, client_a
                 normalized_url="https://x.test/seo",
                 channel=OrganicChannel.ORGANIC_SEARCH,
                 sessions=100,
+                lead_sessions=1,  # two leads from one visit
             )
         )
         db.add(
@@ -167,7 +168,7 @@ def test_the_page_lead_rate_is_leads_over_managed_sessions(db: Session, client_a
         )
     db.commit()
     found = measure(db, client_a, "page_lead_rate", url="https://x.test/seo", as_of=CHECK_ON)
-    assert found.value == pytest.approx(2.0)
+    assert found.value == pytest.approx(1.0)
 
 
 # ── Verdicts ────────────────────────────────────────────────────────────────

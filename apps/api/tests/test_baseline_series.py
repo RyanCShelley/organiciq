@@ -23,6 +23,8 @@ def _rows(start: str, sessions: list[float], leads: list[float], organic: list[f
             sessions[index],
             leads[index],
             organic[index] if organic else None,
+            {},
+            leads[index],  # one visit per lead
         )
         for index in range(len(sessions))
     ]
@@ -128,13 +130,15 @@ def test_acc_tek_from_its_first_clean_month_is_stable_and_plausible():
 # --- ranges and the goal basis ---------------------------------------------
 
 
-def test_the_goal_starts_from_the_typical_figure_and_never_sits_below_baseline():
+def test_the_goal_starts_from_the_low_end_of_the_range():
+    """Backtests ran 10 to 25% optimistic, so goals start from the low end, capped at the typical range."""
     result = analyze(ACC, regime_start="2025-12")
     leads = result["baseline"]["monthly_leads"]
-    assert result["goal_basis"]["monthly_leads"] == pytest.approx(leads, abs=0.02)
-    assert result["goal_basis"]["basis"] == "the typical baseline figure"
-    assert result["projection"]["baseline_monthly_leads"] == pytest.approx(leads, abs=0.02)
-    assert result["projection"]["suggested_monthly_lead_goal"] >= round(leads)
+    low = leads * (1 - min(result["ranges"]["monthly_leads"]["pct"], bs.LEAD_RANGE_PCT) / 100)
+    assert result["goal_basis"]["monthly_leads"] == pytest.approx(low, abs=0.02)
+    assert result["goal_basis"]["basis"] == "the low end of the baseline range"
+    assert result["projection"]["baseline_monthly_leads"] == pytest.approx(low, abs=0.02)
+    assert result["projection"]["suggested_monthly_lead_goal"] >= round(low)
 
 
 def test_the_traffic_projection_uses_the_calculators_j_curve_for_launch():
