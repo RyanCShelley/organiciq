@@ -244,6 +244,7 @@ def test_dashboard_aggregates_validated_facts(db, client, client_a, admin_user):
             sessions=Decimal("100"),
             active_users=Decimal("80"),
             views=Decimal("150"),
+            lead_sessions=Decimal("3"),
         )
     )
     db.add(
@@ -259,6 +260,7 @@ def test_dashboard_aggregates_validated_facts(db, client, client_a, admin_user):
             sessions=Decimal("50"),
             active_users=Decimal("40"),
             views=Decimal("60"),
+            lead_sessions=Decimal("1"),
         )
     )
     db.add(
@@ -513,7 +515,7 @@ def test_traffic_by_channel_includes_conversions_and_bounce(db, client_a):
 # --- D3 / D4: leads-focused channels and top pages --------------------------
 
 
-def _ga4_page(db, client_id, *, url, day, sessions, views, channel=OrganicChannel.ORGANIC_SEARCH):
+def _ga4_page(db, client_id, *, url, day, sessions, views, channel=OrganicChannel.ORGANIC_SEARCH, lead_sessions=0):
     db.add(
         FactGa4Traffic(
             id=uuid4(),
@@ -527,6 +529,7 @@ def _ga4_page(db, client_id, *, url, day, sessions, views, channel=OrganicChanne
             sessions=Decimal(str(sessions)),
             active_users=Decimal(str(sessions)),
             views=Decimal(str(views)),
+            lead_sessions=Decimal(str(lead_sessions)),
         )
     )
 
@@ -610,7 +613,8 @@ def test_leads_by_channel_reports_rate_and_goal_share(db, client_a):
     day = date(2026, 8, 15)
     period = (date(2026, 8, 1), date(2026, 8, 31))
 
-    _ga4_page(db, client_a.id, url="https://example.com/", day=day, sessions=1000, views=1200)
+    # 25 leads from 25 visits: the rate is visits with a lead ÷ visits.
+    _ga4_page(db, client_a.id, url="https://example.com/", day=day, sessions=1000, views=1200, lead_sessions=25)
     _ga4_lead(db, client_a.id, url="https://example.com/", day=day, count=25)
     db.commit()
 

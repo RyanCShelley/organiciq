@@ -84,6 +84,10 @@ class FactGa4Traffic(Base):
     # Seconds of engaged time summed over the sessions (GA4 userEngagementDuration). NULL until a pull that includes it.
     engagement_seconds: Mapped[Decimal | None] = mapped_column(Numeric, nullable=True)
     engaged_sessions: Mapped[Decimal | None] = mapped_column(Numeric, nullable=True)
+    # Visits in this row with at least one lead event (lead_conversions.counted_events), as GA4 counts them:
+    # a visit with two form fills is one. NULL = not measured (pulled before this existed, or no lead events).
+    # Every lead rate in the app is sum(lead_sessions) / sum(sessions) over the same rows.
+    lead_sessions: Mapped[Decimal | None] = mapped_column(Numeric, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()

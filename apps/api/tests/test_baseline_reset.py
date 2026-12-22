@@ -116,7 +116,7 @@ def test_after_a_reset_a_client_can_be_baselined_again_from_version_one(client, 
     _baselined(db, client_a)
     headers = client_header(client_a.id, admin_user.email)
     client.post("/admin/baselines/reset", headers=headers, json={"confirm": "RESET"})
-    csv = "month,sessions,leads\n2026-07,1000,10\n2026-08,1100,12\n2026-09,1050,11\n"
+    csv = "month,sessions,leads,lead_sessions\n2026-07,1000,10,10\n2026-08,1100,12,12\n2026-09,1050,11,11\n"
     locked = client.post(
         f"/clients/{client_a.id}/baseline/lock", headers=headers, json={"source": "csv", "csv_text": csv}
     )

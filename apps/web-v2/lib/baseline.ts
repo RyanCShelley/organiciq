@@ -12,7 +12,8 @@ export type Checkpoint = {
   label: string;
   month: number;
   monthly_sessions: number;
-  lead_rate_pct: number;
+  /** Leads per 100 visits (repeats count): the multiplier behind the lead projection, not the lead rate. */
+  leads_per_100_visits: number;
   monthly_leads: number;
   monthly_gsc_impressions?: number | null;
   monthly_gsc_clicks?: number | null;
@@ -32,7 +33,7 @@ export type Projection = {
   plan_label: string;
   baseline_monthly_sessions: number;
   baseline_monthly_leads: number;
-  baseline_lead_rate_pct: number;
+  baseline_leads_per_100_visits: number;
   baseline_monthly_gsc_impressions?: number | null;
   baseline_monthly_gsc_clicks?: number | null;
   baseline_ai_visibility_pct?: number | null;
@@ -51,6 +52,9 @@ export type SeriesMonth = {
   sessions: number;
   organic_sessions: number | null;
   leads: number;
+  /** Visits with at least one lead; null when not measured. */
+  lead_sessions: number | null;
+  /** Visits with a lead ÷ visits (%); null when not measured. */
   lead_rate_pct: number | null;
   in_window: boolean;
   by_event: Record<string, number>;
@@ -80,21 +84,23 @@ export type Analysis = {
   baseline: {
     monthly_sessions: number;
     monthly_organic_sessions: number | null;
-    lead_rate_pct: number;
+    /** Visits with a lead ÷ visits (%); null until GA4 history measures visits with a lead. */
+    lead_rate_pct: number | null;
     monthly_leads: number;
+    leads_per_100_visits: number;
   };
   ranges: {
     monthly_sessions: Range;
     monthly_organic_sessions: Range | null;
-    lead_rate_pct: Range;
+    lead_rate_pct: Range | null;
     monthly_leads: Range;
     note: string;
   };
-  goal_basis: { monthly_sessions: number; monthly_leads: number; lead_rate_pct: number; basis: string };
+  goal_basis: { monthly_sessions: number; monthly_leads: number; lead_rate_pct: number | null; basis: string };
   references: {
     mean_leads_last_3_months: number;
     mean_leads_last_12_months: number;
-    pooled_lead_rate_pct_window: number;
+    pooled_lead_rate_pct_window: number | null;
   };
   projection: Projection;
   projection_point?: Projection;

@@ -142,7 +142,9 @@ def project_leads(
                 "label": LABELS[i],
                 "month": month,
                 "monthly_sessions": round(traffic_proj, 2),
-                "lead_rate_pct": round(cvr_proj, 4),
+                # Leads per 100 visits (repeats count): the multiplier behind the lead-count projection.
+                # Not the lead rate, which is visits with a lead ÷ visits (services/lead_rate).
+                "leads_per_100_visits": round(cvr_proj, 4),
                 "monthly_leads": round(leads_proj, 2),
                 "monthly_gsc_impressions": impr_proj,
                 "monthly_gsc_clicks": clicks_proj,
@@ -169,7 +171,7 @@ def project_leads(
         "plan_label": PLAN_DISPLAY[plan],
         "baseline_monthly_sessions": round(traffic0, 2),
         "baseline_monthly_leads": round(leads0, 2),
-        "baseline_lead_rate_pct": round(cvr0, 4),
+        "baseline_leads_per_100_visits": round(cvr0, 4),
         "baseline_monthly_gsc_impressions": round(impr0, 1) if impr0 is not None else None,
         "baseline_monthly_gsc_clicks": round(clicks0, 1) if clicks0 is not None else None,
         "baseline_ai_visibility_pct": round(ai0, 1) if ai0 is not None else None,

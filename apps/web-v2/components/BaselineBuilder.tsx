@@ -54,6 +54,14 @@ function StatCard({
   );
 }
 
+/** A locked version's rate, named for what it measured. Baselines locked before v2 stored leads per
+ * 100 visits under the lead-rate name; from v2 it is visits with a lead ÷ visits. */
+function lockedRate(v: BaselineVersion): string | undefined {
+  if (v.lead_rate_pct == null) return undefined;
+  const legacy = !v.method_version || v.method_version < "baseline-2026-12";
+  return legacy ? `${fmt(v.lead_rate_pct, 2)} per 100 visits (old method)` : `${fmt(v.lead_rate_pct, 2)}% lead rate`;
+}
+
 export function BaselineBuilder({
   clientId,
   slug,
@@ -404,7 +412,7 @@ export function BaselineBuilder({
               label={`Baseline ${noun.plural} / mo`}
               primary={fmt(latestVersion.monthly_leads, 1)}
               secondary={
-                latestVersion.lead_rate_pct != null ? `${fmt(latestVersion.lead_rate_pct, 2)}% rate` : undefined
+                lockedRate(latestVersion)
               }
             />
             <StatCard
@@ -651,9 +659,13 @@ export function BaselineBuilder({
               />
               <StatCard
                 label={`${noun.singular[0].toUpperCase()}${noun.singular.slice(1)} rate`}
-                primary={`${fmt(analysis.baseline.lead_rate_pct, 2)}%`}
-                secondary={`Range: ${fmt(analysis.ranges.lead_rate_pct.low, 2)}% – ${fmt(analysis.ranges.lead_rate_pct.high, 2)}%`}
-                footnote={`±${analysis.ranges.lead_rate_pct.pct}% typical band`}
+                primary={analysis.baseline.lead_rate_pct != null ? `${fmt(analysis.baseline.lead_rate_pct, 2)}%` : "Not measured"}
+                secondary={
+                  analysis.ranges.lead_rate_pct
+                    ? `Range: ${fmt(analysis.ranges.lead_rate_pct.low, 2)}% – ${fmt(analysis.ranges.lead_rate_pct.high, 2)}%`
+                    : "Visits with a lead aren't measured for these months yet"
+                }
+                footnote={`Visits with a ${noun.singular} ÷ visits · ${fmt(analysis.baseline.leads_per_100_visits, 2)} ${noun.plural} per 100 visits`}
               />
               <StatCard
                 accent
@@ -688,7 +700,7 @@ export function BaselineBuilder({
                     label={cp.label}
                     primary={`${fmt(cp.monthly_leads, 1)} ${noun.plural}`}
                     secondary={`${fmt(cp.monthly_sessions)} sessions${cp.monthly_gsc_clicks != null ? ` · ${fmt(cp.monthly_gsc_clicks)} clicks` : ""}`}
-                    footnote={`${fmt(cp.lead_rate_pct, 2)}% rate${cp.monthly_gsc_impressions != null ? ` · ${fmt(cp.monthly_gsc_impressions)} impr` : ""}${cp.ai_visibility_pct != null ? ` · ${cp.ai_visibility_pct}% AI` : ""}`}
+                    footnote={`${fmt(cp.leads_per_100_visits, 2)} per 100 visits${cp.monthly_gsc_impressions != null ? ` · ${fmt(cp.monthly_gsc_impressions)} impr` : ""}${cp.ai_visibility_pct != null ? ` · ${cp.ai_visibility_pct}% AI` : ""}`}
                   />
                 ))}
               </div>
@@ -1023,7 +1035,7 @@ export function BaselineBuilder({
                         <th className="px-3 py-2 text-right font-semibold">Sessions</th>
                         <th className="px-3 py-2 text-right font-semibold">Organic</th>
                         <th className="px-3 py-2 text-right font-semibold">{noun.plural}</th>
-                        <th className="px-3 py-2 text-right font-semibold">Rate</th>
+                        <th className="px-3 py-2 text-right font-semibold">Lead rate</th>
                         <th className="px-3 py-2 text-right font-semibold">Window</th>
                       </tr>
                     </thead>
@@ -1352,7 +1364,7 @@ export function BaselineBuilder({
                     <td className="px-3 py-2.5 text-[var(--text-secondary)]">
                       <div>
                         {fmt(v.monthly_leads, 1)} {noun.plural}/mo · {fmt(v.monthly_sessions)} sessions/mo
-                        {v.lead_rate_pct != null ? ` · ${fmt(v.lead_rate_pct, 2)}% rate` : ""}
+                        {lockedRate(v) ? ` · ${lockedRate(v)}` : ""}
                       </div>
                       <div className="text-[11px] text-[var(--text-tertiary)]">Events: {v.lead_events.join(", ")}</div>
                     </td>

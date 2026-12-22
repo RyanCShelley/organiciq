@@ -30,11 +30,10 @@ from uuid import UUID
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.services.lead_exclusions import not_excluded
 from app.models.client import Client
 from app.services.lead_conversions import counted_events
 from app.models.decision import EngineAction, MonthlyRecord
-from app.models.ga4 import FactGa4Event, FactGa4Traffic
+from app.models.ga4 import FactGa4Traffic
 from app.models.gsc import FactGscPage, FactGscQueryPage
 from app.models.seranking import FactSerRanking
 from app.services.triage_signals import MANAGED_CHANNELS
@@ -276,35 +275,15 @@ def _page_lead_rate(
         return Measurement(None, "no GA4 event is counted as a lead")
 
     start, end = _window(as_of)
-    sessions = float(
-        db.query(func.coalesce(func.sum(FactGa4Traffic.sessions), 0))
-        .filter(
-            FactGa4Traffic.client_id == client_id,
-            FactGa4Traffic.normalized_url == url,
-            FactGa4Traffic.date >= start,
-            FactGa4Traffic.date <= end,
-            FactGa4Traffic.channel.in_(MANAGED_CHANNELS),
-        )
-        .scalar()
-        or 0
-    )
-    if not sessions:
-        return Measurement(None, "no managed sessions on this page in the window")
-    leads = float(
-        db.query(func.coalesce(func.sum(FactGa4Event.event_count), 0))
-        .filter(
-            FactGa4Event.client_id == client_id,
-            FactGa4Event.normalized_url == url,
-            FactGa4Event.event_name.in_(lead_events),
-            not_excluded(db, client_id),
-            FactGa4Event.date >= start,
-            FactGa4Event.date <= end,
-            FactGa4Event.channel.in_(MANAGED_CHANNELS),
-        )
-        .scalar()
-        or 0
-    )
-    return Measurement(leads / sessions * 100.0)
+    # The one lead rate (services/lead_rate), over every channel like the Focus Leads list these actions come from.
+    from app.services import lead_rate
+
+    m = lead_rate.measure(db, client_id, start, end, url=url)
+    if not m.sessions:
+        return Measurement(None, "no sessions on this page in the window")
+    if not m.measured:
+        return Measurement(None, "visits with a lead aren't measured for this window yet")
+    return Measurement(m.rate_pct)
 
 
 def _ai_presence(db: Session, client_id: UUID, as_of: date) -> Measurement:

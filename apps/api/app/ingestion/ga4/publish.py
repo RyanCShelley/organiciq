@@ -12,6 +12,7 @@ from app.core.urls import normalize_landing_page, normalize_path_prefix, url_in_
 from app.ingestion.channels import classify_channel
 from app.models.client import Client
 from app.models.config import ChannelRule
+from app.ingestion.ga4.fetch import LEAD_SESSIONS_BASIS
 from app.models.ga4 import FactGa4Event, FactGa4Traffic, StagingGa4Event, StagingGa4Traffic
 from app.models.job import SyncJob
 
@@ -153,6 +154,36 @@ def publish_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
     traffic_payloads = _merge_on_grain(
         traffic_payloads, TRAFFIC_GRAIN, ("sessions", "active_users", "views", "engaged_sessions", "engagement_seconds")
     )
+
+    # Visits with a lead, from their own report on the same dimensions, land on the same fact row. Measured
+    # (lead events were configured when this window was pulled): 0 where no visit had a lead. Not measured: NULL.
+    manifest_lead_events = ((job.params_json or {}).get("ga4_extract") or {}).get("lead_events") or []
+    lead_by_grain: dict[tuple, Decimal] = {}
+    lead_count = 0
+    for row in (
+        db.query(StagingGa4Traffic.date, StagingGa4Traffic.landing_page, StagingGa4Traffic.session_source,
+            StagingGa4Traffic.session_medium, StagingGa4Traffic.session_default_channel_group, StagingGa4Traffic.sessions)
+        .filter(StagingGa4Traffic.job_id == job.id, StagingGa4Traffic.client_id == job.client_id,
+            StagingGa4Traffic.report_basis == LEAD_SESSIONS_BASIS)
+        .yield_per(STREAM_BATCH_SIZE)
+    ):
+        lead_count += 1
+        if row.date is None:
+            continue
+        normalized, in_scope = locate(row.landing_page)
+        if not in_scope:
+            continue
+        key = (job.client_id, row.date, normalized,
+            channel_of(row.session_source, row.session_medium, row.session_default_channel_group),
+            row.session_source or "", row.session_medium or "")
+        lead_by_grain[key] = lead_by_grain.get(key, Decimal(0)) + (row.sessions or Decimal(0))
+    for payload in traffic_payloads:
+        if not manifest_lead_events:
+            payload["lead_sessions"] = None
+            continue
+        # Separate GA4 reports can disagree by a visit; a row never has more visits with a lead than visits.
+        leads = lead_by_grain.get(tuple(payload[c] for c in TRAFFIC_GRAIN), Decimal(0))
+        payload["lead_sessions"] = min(leads, payload["sessions"])
     event_payloads = _merge_on_grain(event_payloads, EVENT_GRAIN, ("event_count",))
 
     # Build and validate payloads before touching facts. A failed publication
@@ -165,7 +196,8 @@ def publish_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
         and manifest.get("start") == job.start_date.isoformat()
         and manifest.get("end") == job.end_date.isoformat()
         and manifest.get("traffic_rows") == traffic_count
-        and manifest.get("event_rows") == event_count)
+        and manifest.get("event_rows") == event_count
+        and (manifest.get("lead_rows") or 0) == lead_count)
     for model, payloads, grain in ((FactGa4Traffic, traffic_payloads, TRAFFIC_GRAIN),
                                     (FactGa4Event, event_payloads, EVENT_GRAIN)):
         if replace_window:
@@ -192,6 +224,7 @@ def publish_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
             "views": traffic_stmt.excluded.views,
             "engaged_sessions": traffic_stmt.excluded.engaged_sessions,
             "engagement_seconds": traffic_stmt.excluded.engagement_seconds,
+            "lead_sessions": traffic_stmt.excluded.lead_sessions,
         },
     )
     for batch in _chunked(traffic_payloads, INSERT_BATCH_SIZE):

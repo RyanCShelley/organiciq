@@ -310,7 +310,14 @@ def _window_metrics(
     if page_url:
         gsc_q = gsc_q.filter(FactGscPage.normalized_url.in_(page_urls))
     gsc_rows, impressions, clicks = gsc_q.one()
-    lead_rate = (leads / sessions * 100) if leads is not None and sessions else None
+    # Visits with a lead ÷ visits over the same pages and window (services/lead_rate).
+    from app.services import lead_rate as lead_rate_service
+
+    lead_rate = (
+        lead_rate_service.measure(db, client_id, start, end, urls=list(page_urls) if page_url else None).rate_pct
+        if lead_events and traffic_rows
+        else None
+    )
 
     return {
         "sessions": sessions,
@@ -388,7 +395,7 @@ def measure_annotation_impact(
         # Do not cache partial automatic windows as final outcomes.
         summary = {"baseline": baseline, "post": {}, "deltas": {},
                    "suggested_result": suggested.value, "measurement_note": waiting_reason,
-                   "frame": "pre_vs_post_window", "lead_rate_basis": "lead_events_per_visit",
+                   "frame": "pre_vs_post_window", "lead_rate_basis": "visits_with_a_lead_per_visit",
                    "interpretation": "Observed changes are not proof that the work caused them."}
         row.impact_summary_json = summary
         if persist:
@@ -449,7 +456,7 @@ def measure_annotation_impact(
         "suggested_result": suggested.value,
         "meaningful_change_pct": MEANINGFUL_CHANGE_PCT,
         "frame": "pre_vs_post_window",
-        "lead_rate_basis": "lead_events_per_visit",
+        "lead_rate_basis": "visits_with_a_lead_per_visit",
         "interpretation": "Observed changes across windows, not proof that the work caused them.",
     }
     row.impact_summary_json = summary

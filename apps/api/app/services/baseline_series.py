@@ -7,6 +7,9 @@ data (13 clients for sessions, 5 for leads) found:
 * Sessions, organic above all, are best set from the last few months. A longer
   average overshoots because the series keeps trending down: a flat 12-month
   average ran 15 to 20% high at a 12-month horizon.
+* The lead rate is visits with at least one lead ÷ visits, the app's one lead rate
+  (services/lead_rate). The lead *count* forecast uses leads per visit, because a
+  visit can produce more than one lead; that ratio is internal and never shown as a rate.
 * Lead rate has no single best window. A decayed average (half-life about three
   months) is the most robust, and a flat long window is never best.
 * Lead rate is noisy (a typical miss of 25 to 35%) and estimates ran 10 to 25%
@@ -35,7 +38,7 @@ from typing import Any
 from app.services import growth_calculator
 
 #: Bumped whenever a number below changes, so a locked baseline says how it was made.
-METHOD_VERSION = "baseline-2026-10-v1"
+METHOD_VERSION = "baseline-2026-12-v2"  # v2: lead rate = visits with a lead ÷ visits; goals from the low end
 
 SESSIONS_WINDOW_MONTHS = 3
 LEAD_RATE_WINDOW_MONTHS = 12
@@ -142,12 +145,15 @@ class MonthRow:
     organic_sessions: float | None = None
     #: Leads by event, where the source can say. Lets the flags see an event change.
     by_event: dict[str, float] = field(default_factory=dict)
+    #: Visits with at least one lead. None when not measured (older GA4 rows, or a CSV without the column).
+    lead_sessions: float | None = None
 
 
 _MONTH_COLUMNS = {"month", "date", "period", "year_month"}
 _SESSION_COLUMNS = {"sessions", "visits", "total_sessions"}
 _ORGANIC_COLUMNS = {"organic_sessions", "organic", "organic_search_sessions", "organic_search"}
 _LEAD_COLUMNS = {"leads", "lead", "conversions", "key_events", "form_fills"}
+_LEAD_SESSION_COLUMNS = {"lead_sessions", "visits_with_a_lead", "converting_sessions", "converting_visits"}
 
 
 def _canon(header: str) -> str:
@@ -171,7 +177,8 @@ def parse_csv(text: str) -> tuple[list[MonthRow], list[str]]:
     """Monthly rows from pasted CSV, and a message for every row that was skipped.
 
     Columns: `month`, `sessions`, and either `leads` or one or more `lead_<event>`
-    columns (which are summed and kept by event). `organic_sessions` is optional.
+    columns (which are summed and kept by event). `organic_sessions` is optional, and so is
+    `lead_sessions` (visits with at least one lead), but without it there is no lead rate.
     """
     reader = csv.DictReader(io.StringIO((text or "").strip()))
     if not reader.fieldnames:
@@ -188,6 +195,8 @@ def parse_csv(text: str) -> tuple[list[MonthRow], list[str]]:
             roles.setdefault("organic", header)
         elif name in _LEAD_COLUMNS:
             roles.setdefault("leads", header)
+        elif name in _LEAD_SESSION_COLUMNS:
+            roles.setdefault("lead_sessions", header)
         elif name.startswith(("lead_", "event_")):
             event_columns[header] = header.split("_", 1)[1] if "_" in header else header
     missing = [need for need in ("month", "sessions") if need not in roles]
@@ -216,11 +225,16 @@ def parse_csv(text: str) -> tuple[list[MonthRow], list[str]]:
                 if "organic" in roles and (record[roles["organic"]] or "").strip()
                 else None
             )
+            lead_sessions = (
+                _number(record[roles["lead_sessions"]], "visits with a lead")
+                if "lead_sessions" in roles and (record[roles["lead_sessions"]] or "").strip()
+                else None
+            )
         except ValueError as exc:
             errors.append(f"Row {number}: {exc}")
             continue
         seen.add(month)
-        rows.append(MonthRow(month, sessions, leads, organic, by_event))
+        rows.append(MonthRow(month, sessions, leads, organic, by_event, lead_sessions))
     if not rows:
         raise ValueError("No usable rows. " + (errors[0] if errors else ""))
     return sorted(rows, key=lambda row: row.month), errors
@@ -236,17 +250,18 @@ def _mean(values: Iterable[float]) -> float:
     return sum(values) / len(values) if values else 0.0
 
 
-def _decayed_rate(rows: list[MonthRow], half_life: float) -> float:
-    """Σ(w·leads) / Σ(w·sessions) in percent, newest month weighted most.
+def _decayed_rate(rows: list[MonthRow], half_life: float, numerator: str = "leads") -> float:
+    """Σ(w·numerator) / Σ(w·sessions) in percent, newest month weighted most.
 
     Pooled over counts rather than averaging monthly rates, so a quiet month does
-    not count as much as a busy one.
+    not count as much as a busy one. `numerator` is "lead_sessions" for the lead
+    rate, "leads" for leads per 100 visits (the lead-count forecast).
     """
     n = len(rows)
     weights = [0.5 ** ((n - 1 - index) / half_life) for index in range(n)]
     sessions = sum(w * row.sessions for w, row in zip(weights, rows))
-    leads = sum(w * row.leads for w, row in zip(weights, rows))
-    return leads / sessions * 100 if sessions > 0 else 0.0
+    top = sum(w * float(getattr(row, numerator) or 0) for w, row in zip(weights, rows))
+    return top / sessions * 100 if sessions > 0 else 0.0
 
 
 def _detect_break(rows: list[MonthRow]) -> dict[str, Any] | None:
@@ -365,8 +380,11 @@ def analyze(
         else None
     )
     rate_rows = window[-LEAD_RATE_WINDOW_MONTHS:]
-    lead_rate = _decayed_rate(rate_rows, half_life_months)
-    leads_level = sessions_level * lead_rate / 100
+    # Leads per 100 visits drives the lead-count forecast; the lead rate (visits with a lead) is what is shown.
+    leads_per_100 = _decayed_rate(rate_rows, half_life_months)
+    leads_level = sessions_level * leads_per_100 / 100
+    rate_measured = all(row.lead_sessions is not None for row in rate_rows)
+    lead_rate = _decayed_rate(rate_rows, half_life_months, "lead_sessions") if rate_measured else None
     rate_lead_count = sum(row.leads for row in rate_rows)
 
     # Poisson noise on the count alone is ±1.96/√n, so few leads means a wide range.
@@ -379,9 +397,22 @@ def analyze(
     def band(value: float, pct: float) -> dict[str, float]:
         return {"low": round(value * (1 - pct / 100), 2), "high": round(value * (1 + pct / 100), 2), "pct": round(pct, 1)}
 
-    # Goal starts from the typical figure (leads_level) and never sits below baseline.
-    goal_leads = leads_level
-    goal_rate = lead_rate
+    # Goals start from the low end of the range: backtests ran 10 to 25% optimistic. The typical range
+    # (LEAD_RANGE_PCT) sets it, not a range widened for low volume, which would put a small client's goal at zero.
+    goal_discount = min(lead_pct, LEAD_RANGE_PCT) / 100
+    goal_leads = leads_level * (1 - goal_discount)
+    goal_rate = lead_rate * (1 - goal_discount) if lead_rate is not None else None
+    if not rate_measured:
+        flags.append(
+            _flag(
+                "lead_rate_not_measured",
+                BLOCKER,
+                "Visits with a lead aren't measured for every month in the lead-rate window, so there is no lead rate. "
+                "Re-pull GA4 history (it measures them) before locking.",
+                [row.month for row in rate_rows if row.lead_sessions is None],
+                set(),  # never acknowledged: a baseline is not locked without a lead rate
+            )
+        )
     projection_point = growth_calculator.project_leads(
         monthly_sessions=sessions_level,
         monthly_leads=leads_level,
@@ -582,29 +613,30 @@ def analyze(
             "monthly_organic_sessions": _round(organic_level),
             "lead_rate_pct": _round(lead_rate, 3),
             "monthly_leads": _round(leads_level, 2),
+            "leads_per_100_visits": _round(leads_per_100, 3),
         },
         "ranges": {
             "monthly_sessions": band(sessions_level, SESSIONS_RANGE_PCT),
             "monthly_organic_sessions": band(organic_level, SESSIONS_RANGE_PCT) if organic_level is not None else None,
-            "lead_rate_pct": band(lead_rate, lead_pct),
+            "lead_rate_pct": band(lead_rate, lead_pct) if lead_rate is not None else None,
             "monthly_leads": band(leads_level, lead_pct),
             "note": "Typical misses from backtests, not guarantees.",
         },
         "goal_basis": {
             "monthly_sessions": _round(sessions_level),
             "monthly_leads": round(goal_leads, 2),
-            "lead_rate_pct": round(goal_rate, 3),
-            "basis": "the typical baseline figure",
+            "lead_rate_pct": round(goal_rate, 3) if goal_rate is not None else None,
+            "basis": "the low end of the baseline range",
         },
         "references": {
             "mean_leads_last_3_months": _round(_mean(row.leads for row in window[-3:]), 2),
             "mean_leads_last_12_months": _round(_mean(row.leads for row in window[-12:]), 2),
             "pooled_lead_rate_pct_window": _round(
-                sum(row.leads for row in window) / sum(row.sessions for row in window) * 100
-                if sum(row.sessions for row in window) > 0
-                else 0.0,
+                sum(float(row.lead_sessions) for row in window) / sum(row.sessions for row in window) * 100,
                 3,
-            ),
+            )
+            if sum(row.sessions for row in window) > 0 and all(row.lead_sessions is not None for row in window)
+            else None,
         },
         "projection": projection_goal,
         "projection_point": projection_point,
@@ -614,7 +646,10 @@ def analyze(
                 "sessions": row.sessions,
                 "organic_sessions": row.organic_sessions,
                 "leads": row.leads,
-                "lead_rate_pct": _round(row.leads / row.sessions * 100, 3) if row.sessions else None,
+                "lead_sessions": row.lead_sessions,
+                "lead_rate_pct": _round(row.lead_sessions / row.sessions * 100, 3)
+                if row.sessions and row.lead_sessions is not None
+                else None,
                 "in_window": row.month in window_months,
                 "by_event": row.by_event,
             }
@@ -694,17 +729,56 @@ def series_from_ga4(
     for stamp, name, count in events:
         by_month.setdefault(normalize_month(stamp.date() if hasattr(stamp, "date") else stamp), {})[name] = float(count)
 
+    # Visits with a lead are measured by the GA4 sync for the client's saved lead events. A baseline built on
+    # other events has no lead rate until those are saved and GA4 is re-pulled.
+    from app.services import lead_rate
+
+    notes: list[str] = []
+    same_events = set(names) == set(lead_conversions.counted_events(db, client))
+    visits_with_lead = lead_rate.grouped(db, client.id, start, through, month_col) if same_events else {}
+    live: dict[str, int] | None = None
+    if not same_events:
+        # Events other than the saved ones: ask GA4 for their visits with a lead, month by month.
+        live = _live_monthly_lead_sessions(db, client, names, start, through)
+        if live is None:
+            notes.append(
+                "Visits with a lead could not be measured for these events, so there is no lead rate. "
+                "Check the GA4 connection, or save these as the lead events and re-pull GA4."
+            )
+
     rows = []
     for stamp, sessions, organic in sorted(traffic, key=lambda item: item[0]):
         key = normalize_month(stamp.date() if hasattr(stamp, "date") else stamp)
         per_event = by_month.get(key, {})
-        rows.append(MonthRow(key, float(sessions), sum(per_event.values()), float(organic), per_event))
+        if live is not None:
+            month_leads: float | None = float(min(live.get(key, 0), sessions or 0))
+        else:
+            measured = visits_with_lead.get(stamp)
+            month_leads = measured.lead_sessions if measured is not None and measured.measured else None
+        rows.append(MonthRow(key, float(sessions), sum(per_event.values()), float(organic), per_event, month_leads))
 
-    notes: list[str] = []
     if rows and earliest.day > 1 and normalize_month(earliest) == rows[0].month:
         notes.append(f"{rows[0].month} is only partly covered by the synced data and was left out.")
         rows = rows[1:]
     return rows, {"as_of": through, "lead_events": names, "notes": notes}
+
+
+def _live_monthly_lead_sessions(db: Any, client: Any, names: list[str], start: date, end: date) -> dict[str, int] | None:
+    """GA4's visits with a lead per month for `names`, or None when GA4 can't be read."""
+    from app.ingestion.ga4 import lead_sessions
+    from app.ingestion.google_credentials import access_token_for_client, client_has_google_credentials
+    from app.models.integration import Integration, IntegrationProvider
+
+    integration = db.query(Integration).filter_by(client_id=client.id, provider=IntegrationProvider.GA4).one_or_none()
+    if not integration or not integration.external_property_id or not client_has_google_credentials(db, client.id):
+        return None
+    try:
+        return lead_sessions.fetch_monthly_lead_sessions(
+            access_token=access_token_for_client(db, client.id), property_id=integration.external_property_id,
+            start_date=start, end_date=end, lead_events=names, path_prefix=client.path_prefix,
+        )
+    except Exception:  # noqa: BLE001 - unmeasured, never a made-up zero
+        return None
 
 
 def plan_for_client(db: Any, client: Any) -> growth_calculator.PlanKey:

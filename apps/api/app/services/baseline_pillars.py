@@ -308,11 +308,17 @@ def _leads_pillar(
         if row.date >= start_30d:
             bucket[0] += cnt
             tot30 += cnt
+    # Lead rate = visits with a lead ÷ visits (services/lead_rate), measured for the saved lead events only.
+    from app.services import lead_conversions, lead_rate
+
+    same_events = set(events) == set(lead_conversions.counted_events(db, client_id))
+    r30 = lead_rate.measure(db, client_id, start_30d, end_date).rate_pct if same_events else None
+    r90 = lead_rate.measure(db, client_id, start_90d, end_date).rate_pct if same_events else None
     return {
         "lead_events": list(events),
         "total": _pair(tot30, tot90),
-        "lead_rate_30d_pct": round((tot30 / sessions_30d) * 100.0, 2) if sessions_30d > 0 else None,
-        "lead_rate_90d_pct": round((tot90 / sessions_90d) * 100.0, 2) if sessions_90d > 0 else None,
+        "lead_rate_30d_pct": round(r30, 2) if r30 is not None else None,
+        "lead_rate_90d_pct": round(r90, 2) if r90 is not None else None,
         "by_event": [
             {"event_name": name, **_pair(vals[0], vals[1])}
             for name, vals in sorted(by_event.items(), key=lambda kv: kv[1][1], reverse=True)

@@ -172,15 +172,6 @@ def lock(db: Session, client: Client, user_email: str, request: BaselineLockRequ
         months=request.months,
         as_of=request.as_of,
     )
-    open_blockers = [
-        flag for flag in result["flags"] if flag["level"] == baseline_series.BLOCKER and not flag["acknowledged"]
-    ]
-    if open_blockers:
-        raise ValueError(
-            "Acknowledge or fix these before locking: "
-            + "; ".join(f"{flag['code']} — {flag['message']}" for flag in open_blockers)
-        )
-
     # One definition of a lead: the events this baseline counted must be the ones the
     # dashboard, alerts and results count. A difference is agreed to, not assumed.
     lead_change: dict[str, list[str]] | None = None
@@ -194,7 +185,18 @@ def lock(db: Session, client: Client, user_email: str, request: BaselineLockRequ
                     f"alerts and results count: locking {lead_conversions.describe(lead_change)}. "
                     "Agree to update the lead conversions to match, or change the events."
                 )
-            lead_conversions.sync(db, client.id, used)
+
+    open_blockers = [
+        flag for flag in result["flags"] if flag["level"] == baseline_series.BLOCKER and not flag["acknowledged"]
+    ]
+    if open_blockers:
+        raise ValueError(
+            "Acknowledge or fix these before locking: "
+            + "; ".join(f"{flag['code']} — {flag['message']}" for flag in open_blockers)
+        )
+
+    if lead_change and (lead_change["add"] or lead_change["remove"]):
+        lead_conversions.sync(db, client.id, used)
 
     latest = (
         db.query(BaselineVersion.version)
@@ -217,6 +219,8 @@ def lock(db: Session, client: Client, user_email: str, request: BaselineLockRequ
         if not note or len(note) < MIN_NOTE_CHARS:
             raise ValueError(f"Say why in a sentence (at least {MIN_NOTE_CHARS} characters).")
 
+    if result["baseline"].get("lead_rate_pct") is None:
+        raise ValueError("There is no lead rate yet: visits with a lead aren't measured for these months. Re-pull GA4 history first.")
     window = result["window"]
     window_start = date(int(window["from"][:4]), int(window["from"][5:7]), 1)
     window_end = baseline_series.month_end(window["to"])

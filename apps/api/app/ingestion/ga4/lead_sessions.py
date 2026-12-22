@@ -83,42 +83,33 @@ def fetch_lead_session_measurement(
         "source_metadata": {"sessions": denominator_rows.pages, "lead_sessions": numerator_rows.pages}}
 
 
-def fetch_lead_sessions_by_landing_page(
+def fetch_monthly_lead_sessions(
     *, access_token: str, property_id: str, start_date: date, end_date: date,
     lead_events: list[str], path_prefix: str | None = None,
-) -> list[dict[str, Any]]:
-    """Visits with at least one selected lead event, per day, landing page and source.
+) -> dict[str, int]:
+    """Visits with at least one of `lead_events`, per month ("YYYY-MM"), all channels.
 
-    One filtered sessions report, so GA4 counts a visit once however many lead events it
-    produced. Rows keep the date, source, medium and channel group so the caller can
-    classify the channel and apply lead exclusions exactly as stored events are.
+    For a baseline built on events other than the client's saved lead events, whose
+    visits with a lead the sync hasn't measured. One filtered sessions report.
     """
     names = sorted(set(name for name in lead_events if name))
     if not names:
-        return []
-    if end_date < start_date:
-        raise ValueError("Lead-session period is reversed")
+        return {}
     scope = _scope_filter(path_prefix)
     selected = {"filter": {"fieldName": "eventName", "inListFilter": {"values": names, "caseSensitive": True}}}
-    dimensions = ["date", "landingPage", "sessionSource", "sessionMedium", "sessionDefaultChannelGroup"]
     rows = run_report(
         access_token=access_token, property_id=property_id, start_date=start_date, end_date=end_date,
-        dimensions=dimensions, metrics=["sessions"],
+        dimensions=["yearMonth"], metrics=["sessions"],
         dimension_filter={"andGroup": {"expressions": [scope, selected]}} if scope else selected,
         timeout_seconds=20.0, max_attempts=2,
     )
     if not getattr(rows, "complete", False):
-        raise ValueError("Lead-session report completeness was not verified")
-    out: list[dict[str, Any]] = []
+        raise ValueError("Monthly lead-session report completeness was not verified")
+    out: dict[str, int] = {}
     for row in rows:
-        dims = [d.get("value") for d in row.get("dimensionValues") or []]
+        month = ((row.get("dimensionValues") or [{}])[0] or {}).get("value") or ""
         values = row.get("metricValues") or []
-        if len(dims) != len(dimensions) or len(values) != 1:
-            raise ValueError("Lead-session report row is malformed")
-        raw_day = dims[0] or ""
-        out.append({
-            "date": f"{raw_day[:4]}-{raw_day[4:6]}-{raw_day[6:8]}",
-            "landing_page": dims[1], "source": dims[2], "medium": dims[3], "channel_group": dims[4],
-            "sessions": int(Decimal(values[0].get("value") or "0")),
-        })
+        if len(month) != 6 or len(values) != 1:
+            raise ValueError("Monthly lead-session report row is malformed")
+        out[f"{month[:4]}-{month[4:]}"] = int(Decimal(values[0].get("value") or "0"))
     return out

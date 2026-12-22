@@ -57,6 +57,8 @@ def _daily_facts(db, client_id, *, start: date, days: int, sessions: int, leads:
                 sessions=Decimal(sessions),
                 active_users=Decimal(sessions),
                 views=Decimal(sessions),
+                # One visit per lead: the GA4 sync measures visits with a lead beside visits.
+                lead_sessions=Decimal(leads),
             )
         )
         if leads:
@@ -74,3 +76,19 @@ def _daily_facts(db, client_id, *, start: date, days: int, sessions: int, leads:
                     event_count=leads,
                 )
             )
+
+
+def live_lead_sessions_from_events(db, client, names, start, end):
+    """Stand-in for GA4's monthly visits with a lead for events other than the saved ones: one visit per event."""
+    from sqlalchemy import func as _func
+
+    from app.models.ga4 import FactGa4Event as _Event
+
+    month = _func.to_char(_Event.date, "YYYY-MM")
+    rows = (
+        db.query(month, _func.sum(_Event.event_count))
+        .filter(_Event.client_id == client.id, _Event.event_name.in_(names), _Event.date >= start, _Event.date <= end)
+        .group_by(month)
+        .all()
+    )
+    return {m: int(n or 0) for m, n in rows}

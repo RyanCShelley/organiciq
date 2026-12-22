@@ -17,6 +17,21 @@ from app.models.job import SyncJob
 
 
 STAGING_CHUNK = 5000
+#: Staged rows holding visits with a lead (their `sessions`), merged onto the traffic fact by publish.
+LEAD_SESSIONS_BASIS = "lead_sessions"
+
+
+def lead_events_to_measure(db: Session, client) -> list[str]:
+    """The lead events to ask GA4 about: the one lead definition, less events a test-lead rule removes entirely
+    (a rule naming only an event). Other rules are applied when rates are read, on url, source and date."""
+    from app.models.config import LeadExclusion
+    from app.services.lead_conversions import counted_events
+
+    whole = {
+        r.event_name for r in db.query(LeadExclusion).filter(LeadExclusion.client_id == client.id)
+        if r.event_name and not (r.url_pattern or r.session_source or r.date_from or r.date_to)
+    }
+    return sorted(set(counted_events(db, client)) - whole)
 
 
 def _bulk_stage(db: Session, model: type, rows: list[dict]) -> None:
@@ -121,6 +136,22 @@ def fetch_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
         **filter_kw,
     )
 
+    # Visits with at least one lead event, one filtered sessions report so GA4 counts a visit once however many
+    # leads it produced. Stored beside visits (facts_ga4_traffic.lead_sessions): every lead rate divides the two.
+    lead_events = lead_events_to_measure(db, client) if client is not None else []
+    lead_rows: list = []
+    if lead_events:
+        selected = {"filter": {"fieldName": "eventName", "inListFilter": {"values": lead_events, "caseSensitive": True}}}
+        lead_rows = run_report(
+            access_token=token,
+            property_id=property_id,
+            start_date=job.start_date,
+            end_date=job.end_date,
+            dimensions=["date", "landingPage", "sessionSource", "sessionMedium", "sessionDefaultChannelGroup"],
+            metrics=["sessions"],
+            dimension_filter={"andGroup": {"expressions": [dimension_filter, selected]}} if dimension_filter else selected,
+        )
+
     # Service reporting is opt-in per client. Existing whole-site report grain
     # stays unchanged, so native dimensions cannot restate baseline inputs.
     native_traffic, native_events = [], []
@@ -141,8 +172,10 @@ def fetch_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
         if any(not _dim(row, 4) for row in native_events):
             raise ValueError("Native GA4 event name is missing")
 
-    complete = bool(getattr(traffic_rows, "complete", False) and getattr(event_rows, "complete", False))
+    complete = bool(getattr(traffic_rows, "complete", False) and getattr(event_rows, "complete", False)
+        and (not lead_events or getattr(lead_rows, "complete", False)))
     if complete:
+        _validate_report_rows(lead_rows, dimensions=5, metrics=1)
         _validate_report_rows(traffic_rows, dimensions=5, metrics=5)
         _validate_report_rows(event_rows, dimensions=6, metrics=1)
         if any(not _dim(row, 4) for row in event_rows):
@@ -174,6 +207,9 @@ def fetch_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
     _bulk_stage(db, StagingGa4Event, event_staged)
     _bulk_stage(db, StagingGa4Traffic, [{**base, "raw": row, "date": _parse_ga4_date(_dim(row, 0)), "landing_page": _dim(row, 1),
         "session_source": _dim(row, 2), "session_medium": _dim(row, 3), "session_default_channel_group": _dim(row, 4),
+        "report_basis": LEAD_SESSIONS_BASIS, "sessions": _metric(row, 0)} for row in lead_rows if _dim(row, 0)])
+    _bulk_stage(db, StagingGa4Traffic, [{**base, "raw": row, "date": _parse_ga4_date(_dim(row, 0)), "landing_page": _dim(row, 1),
+        "session_source": _dim(row, 2), "session_medium": _dim(row, 3), "session_default_channel_group": _dim(row, 4),
         "report_basis": "native", "sessions": _metric(row, 0), "active_users": _metric(row, 1), "views": _metric(row, 2),
         "engaged_sessions": _metric(row, 3)} for row in native_traffic])
     _bulk_stage(db, StagingGa4Event, [{**base, "raw": row, "date": _parse_ga4_date(_dim(row, 0)), "landing_page": _dim(row, 1),
@@ -186,6 +222,7 @@ def fetch_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
         "native_event_rows": len(native_events), "native_traffic_pages": getattr(native_traffic, "pages", []),
         "native_event_pages": getattr(native_events, "pages", []), "traffic_rows": len(traffic_rows), "event_rows": len(event_rows),
         "traffic_pages": getattr(traffic_rows, "pages", []), "event_pages": getattr(event_rows, "pages", []),
+        "lead_events": lead_events, "lead_rows": len(lead_rows), "lead_pages": getattr(lead_rows, "pages", []),
     }}
     db.commit()
     return len(traffic_rows) + len(native_traffic), len(event_rows) + len(native_events)

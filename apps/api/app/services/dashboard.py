@@ -124,6 +124,27 @@ def _fill_daily(
     return out
 
 
+def _baseline_rate_is_lead_rate(client: Client) -> bool:
+    """Baselines locked before method v2 stored leads per 100 visits as their "lead rate". Comparing that with
+    today's lead rate (visits with a lead ÷ visits) would compare two different numbers, so it is left out until
+    the baseline is relocked."""
+    from sqlalchemy.orm import object_session
+
+    from app.models.baseline import BaselineVersion
+
+    db = object_session(client)
+    if db is None or client.baseline_lead_rate_pct is None:
+        return False
+    method = (
+        db.query(BaselineVersion.method_version)
+        .filter(BaselineVersion.client_id == client.id)
+        .order_by(BaselineVersion.version.desc())
+        .limit(1)
+        .scalar()
+    )
+    return bool(method) and method >= "baseline-2026-12"
+
+
 def _baseline_comparison(
     client: Client,
     *,
@@ -163,12 +184,9 @@ def _baseline_comparison(
         else None
     )
 
-    baseline_rate = _to_float(client.baseline_lead_rate_pct)
-    if baseline_rate is None and client.baseline_monthly_sessions and client.baseline_monthly_leads:
-        if client.baseline_monthly_sessions > 0:
-            baseline_rate = (
-                client.baseline_monthly_leads / client.baseline_monthly_sessions
-            ) * 100
+    # The locked baseline's lead rate (visits with a lead ÷ visits). Leads ÷ visits is a different number
+    # (repeats count), so it is never used to stand in for a missing one.
+    baseline_rate = _to_float(client.baseline_lead_rate_pct) if _baseline_rate_is_lead_rate(client) else None
 
     tier_name = client.tier.tier_name if getattr(client, "tier", None) is not None else None
 
@@ -493,15 +511,19 @@ def _daily_leads_series(
 
 
 def _daily_lead_rate_series(
-    sessions_series: list[float],
-    leads_series: list[float],
+    db: Session,
+    client_id: UUID,
+    period: tuple[date, date] | None,
 ) -> list[float]:
-    if not sessions_series or len(sessions_series) != len(leads_series):
+    """Visits with a lead ÷ visits, per day. Empty when any day in the period isn't measured yet."""
+    if period is None:
         return []
-    out: list[float] = []
-    for sessions, leads in zip(sessions_series, leads_series, strict=True):
-        out.append((leads / sessions) * 100 if sessions > 0 else 0.0)
-    return out
+    from app.services import lead_rate
+
+    by_day = lead_rate.grouped(db, client_id, period[0], period[1], FactGa4Traffic.date)
+    if any(not r.measured for r in by_day.values() if r.sessions > 0):
+        return []
+    return _fill_daily(period, {day: r.rate_pct or 0.0 for day, r in by_day.items()})
 
 
 def _daily_gsc_series(
@@ -608,12 +630,6 @@ def _daily_site_visibility_series(
     return _fill_daily(period, by_date, forward_fill=True)
 
 
-def _lead_rate(leads: int | None, sessions: float | None) -> float | None:
-    if leads is None or sessions is None or sessions == 0:
-        return None
-    return (leads / sessions) * 100
-
-
 def _channel_models(db, client_id, period):
     from app.models.ga4 import Ga4NativeChannelObservation
     from app.services.service_reporting import has_native_coverage
@@ -667,6 +683,13 @@ def _leads_by_channel(
         .all()
     )
     sessions_by_channel = {channel: float(total or 0) for channel, total in session_rows}
+    # Visits with a lead ÷ visits per channel. Native channel observations carry no visits with a lead.
+    from app.services import lead_rate
+
+    rate_by_channel = (
+        {c: r.rate_pct for c, r in lead_rate.grouped(db, client_id, start, end, FactGa4Traffic.channel).items()}
+        if Traffic is FactGa4Traffic else {}
+    )
 
     out: list[dict[str, Any]] = []
     for channel in OrganicChannel:
@@ -680,7 +703,7 @@ def _leads_by_channel(
                 "label": CHANNEL_LABELS[channel],
                 "leads": leads,
                 "sessions": sessions,
-                "lead_rate": round((leads / sessions) * 100, 2) if sessions > 0 else None,
+                "lead_rate": None if rate_by_channel.get(channel) is None else round(rate_by_channel[channel], 2),
                 "goal_contribution_pct": (
                     round((leads / period_goal) * 100, 1)
                     if period_goal and period_goal > 0
@@ -1188,8 +1211,9 @@ def build_dashboard(db: Session, client: Client, from_date: date, to_date: date)
     from app.services.decision_measurements import lead_rate_target
     session_now = session_lead_measurement(db, client, *ga4_current) if ga4_current else None
     session_before = session_lead_measurement(db, client, *ga4_previous) if ga4_previous else None
-    current_lead_rate = _lead_rate(current_leads, current_sessions)
-    previous_lead_rate = _lead_rate(previous_leads, previous_sessions)
+    # One lead rate: visits with a lead ÷ visits (services/lead_rate), the same number as session_lead_rate.
+    current_lead_rate = session_now.get("conversion_rate_pct") if session_now else None
+    previous_lead_rate = session_before.get("conversion_rate_pct") if session_before else None
 
     gsc_impressions_current, gsc_clicks_current, gsc_ctr_current = _gsc_totals(
         db, client.id, gsc_current
@@ -1260,7 +1284,7 @@ def build_dashboard(db: Session, client: Client, from_date: date, to_date: date)
 
     sessions_series, views_series = _daily_ga4_traffic_series(db, client.id, ga4_current)
     leads_series = _daily_leads_series(db, client.id, lead_events, ga4_current)
-    lead_rate_series = _daily_lead_rate_series(sessions_series, leads_series)
+    lead_rate_series = _daily_lead_rate_series(db, client.id, ga4_current)
     gsc_impr_series, gsc_clicks_series, gsc_ctr_series, gsc_pos_series = _daily_gsc_series(
         db, client.id, gsc_current
     )

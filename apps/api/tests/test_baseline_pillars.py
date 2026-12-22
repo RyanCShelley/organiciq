@@ -123,6 +123,7 @@ def test_build_pillars_snapshot_and_csv(db, client_a: Client):
             normalized_url="/services",
             channel=OrganicChannel.ORGANIC_SEARCH,
             sessions=Decimal("120"),
+            lead_sessions=Decimal("6"),
         ),
         FactGa4Traffic(
             client_id=client_a.id,
@@ -131,6 +132,7 @@ def test_build_pillars_snapshot_and_csv(db, client_a: Client):
             normalized_url="/",
             channel=OrganicChannel.DIRECT_UNATTRIBUTED,
             sessions=Decimal("180"),
+            lead_sessions=Decimal("9"),
         ),
     ])
 
@@ -157,6 +159,10 @@ def test_build_pillars_snapshot_and_csv(db, client_a: Client):
     ])
     db.commit()
 
+    from app.models.config import ConversionDefinition
+
+    db.add(ConversionDefinition(client_id=client_a.id, event_name="form_submit", conversion_name="Form", conversion_type="lead", active=True))
+    db.commit()
     pillars = build_pillars_snapshot(db, client_a, as_of=as_of, lead_events=["form_submit"])
 
     # Visibility assertions

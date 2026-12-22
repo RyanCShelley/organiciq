@@ -40,6 +40,18 @@ from app.services import (
 from tests.conftest import auth_header, client_header
 
 
+import pytest as _pytest
+
+
+@_pytest.fixture(autouse=True)
+def _ga4_lead_visits_for_other_events(monkeypatch):
+    """A baseline on events other than the saved lead events asks GA4 for their visits with a lead."""
+    from tests.ga4_seed import live_lead_sessions_from_events
+
+    monkeypatch.setattr("app.services.baseline_series._live_monthly_lead_sessions", live_lead_sessions_from_events)
+
+
+
 def _seed_foundation_site(db: Session, client: Client, day: date) -> None:
     pages = [
         ("foundation-crack-repair", "Foundation Crack Repair"),
@@ -262,6 +274,7 @@ def test_t5_baseline_series_and_pillars_apply_lead_exclusions(client, db: Sessio
                 session_medium="organic",
                 channel=OrganicChannel.ORGANIC_SEARCH,
                 sessions=Decimal("1000"),
+                lead_sessions=Decimal("1"),
                 active_users=Decimal("800"),
                 views=Decimal("1200"),
             )
@@ -374,7 +387,7 @@ def test_t5_concurrent_baseline_lock_does_not_500(engine, client_a: Client, admi
 
     app.dependency_overrides[get_db] = thread_safe_get_db
     csv_text = "\n".join(
-        ["month,sessions,leads"] + [f"2026-0{m},1000,15" for m in range(1, 10)]
+        ["month,sessions,leads,lead_sessions"] + [f"2026-0{m},1000,15,15" for m in range(1, 10)]
     )
     try:
         headers = client_header(client_a.id, admin_user.email)
@@ -505,6 +518,7 @@ def test_t5_overview_as_of_min_date_422_and_call_conversion_included(
             session_medium="organic",
             channel=OrganicChannel.ORGANIC_SEARCH,
             sessions=Decimal("200"),
+            lead_sessions=Decimal("1"),
             active_users=Decimal("180"),
             views=Decimal("250"),
         )
@@ -690,6 +704,7 @@ def test_t5_mixed_ecommerce_and_lingering_lead_baseline_lock_no_deadlock(
                 session_medium="organic",
                 channel=OrganicChannel.ORGANIC_SEARCH,
                 sessions=Decimal("1000"),
+                lead_sessions=Decimal("1"),
                 active_users=Decimal("800"),
                 views=Decimal("1200"),
             )
@@ -831,6 +846,7 @@ def test_t5_lead_gen_call_deselection_on_lock_matches_overview_setup_series_pill
                 session_medium="organic",
                 channel=OrganicChannel.ORGANIC_SEARCH,
                 sessions=Decimal("1000"),
+                lead_sessions=Decimal("1"),
                 active_users=Decimal("800"),
                 views=Decimal("1200"),
             )
@@ -973,6 +989,7 @@ def test_t5_dashboard_and_decision_measurements_parity_with_overview_for_ecommer
             session_medium="organic",
             channel=OrganicChannel.ORGANIC_SEARCH,
             sessions=Decimal("400"),
+            lead_sessions=Decimal("1"),
             active_users=Decimal("320"),
             views=Decimal("500"),
         )
@@ -1022,6 +1039,7 @@ def test_t5_dashboard_and_decision_measurements_parity_with_overview_for_ecommer
             session_medium="organic",
             channel=OrganicChannel.ORGANIC_SEARCH,
             sessions=Decimal("250"),
+            lead_sessions=Decimal("1"),
             active_users=Decimal("200"),
             views=Decimal("300"),
         )

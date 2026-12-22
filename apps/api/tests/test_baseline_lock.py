@@ -15,12 +15,25 @@ from app.models.ga4 import FactGa4Event
 from app.models.config import OrganicChannel
 from tests.conftest import client_header
 
+
+import pytest as _pytest
+
+
+@_pytest.fixture(autouse=True)
+def _ga4_lead_visits_for_other_events(monkeypatch):
+    """A baseline on events other than the saved lead events asks GA4 for their visits with a lead."""
+    from tests.ga4_seed import live_lead_sessions_from_events
+
+    monkeypatch.setattr("app.services.baseline_series._live_monthly_lead_sessions", live_lead_sessions_from_events)
+
+
 ACC = [
     ("2025-10", 1100, 0), ("2025-11", 1106, 1), ("2025-12", 1115, 10), ("2026-01", 863, 14),
     ("2026-02", 761, 14), ("2026-03", 745, 10), ("2026-04", 707, 9), ("2026-05", 654, 6),
     ("2026-06", 739, 11), ("2026-07", 608, 12), ("2026-08", 744, 4), ("2026-09", 806, 14),
 ]
-CSV = "month,sessions,leads\n" + "\n".join(f"{m},{s},{l}" for m, s, l in ACC) + "\n"
+# One visit per lead, so the lead rate (visits with a lead ÷ visits) equals leads per visit here.
+CSV = "month,sessions,leads,lead_sessions\n" + "\n".join(f"{m},{s},{l},{l}" for m, s, l in ACC) + "\n"
 
 
 def _lock(client, headers, client_id, **body):
@@ -36,7 +49,7 @@ def test_the_first_lock_makes_version_one_and_fills_the_clients_baseline(client,
     version = body["version"]
     assert version["version"] == 1 and version["reason_code"] == "initial" and version["locked_by"] == admin_user.email
     assert version["status"] == "draft" and version["regime_start"] == "2025-12"
-    assert version["goal_monthly_leads"] == version["monthly_leads"]         # starts from the typical baseline figure
+    assert version["goal_monthly_leads"] < version["monthly_leads"]          # starts from the low end of the range
 
     db.refresh(client_a)
     assert client_a.baseline_source == "baseline_series"
