@@ -69,8 +69,8 @@ def shape(review: dict[str, Any], cards: dict[str, Any]) -> dict[str, Any]:
         c = _pair(search.get("clicks"))
         p = _pair(search.get("average_position"))
         visibility += [
-            _m("Search impressions", *i, source="Google Search Console"),
-            _m("Search clicks", *c, source="Google Search Console"),
+            _m("Search Console impressions", *i, source="Google Search Console", note="Google only. Bing is never added in."),
+            _m("Search Console clicks", *c, source="Google Search Console", note="Google only. Bing is never added in."),
             _m("Average position", *p, source="Google Search Console", lower_is_better=True, note="Lower is better."),
         ]
     if vis.get("available") and vis.get("headline") is not None:

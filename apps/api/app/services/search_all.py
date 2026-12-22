@@ -124,12 +124,17 @@ def build(db: Session, client: Client, start: date, end: date) -> dict[str, Any]
             "non_brand": {"now": now["non_brand"], "before": before["non_brand"]},
             #: False when the clicks and impressions had to be summed from listed searches.
             "site_totals": now["site_totals"],
+            #: What the clicks and impressions count. Google and Bing are never added together, and are on
+            #: different bases unless this says "listed_searches" for both.
+            "basis": "site_totals" if now["site_totals"] else "listed_searches",
         },
         "bing": {
             "now": summarise(b_now.values()),
             "before": summarise(b_before.values()),
             "from": first_week.isoformat() if first_week else None,
             "to": (last_week + timedelta(days=6)).isoformat() if last_week else None,
+            #: Bing has no property total: always the sum of the searches it lists.
+            "basis": "listed_searches",
         },
         "watchlist": {
             "terms": len(watched),

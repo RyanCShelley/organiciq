@@ -57,6 +57,13 @@ def test_build_pillars_snapshot_and_csv(db, client_a: Client):
             avg_impression_position=Decimal("4.0"),
         )
     )
+    # A week with impressions but no position (and one with Bing's 0, "not ranking") must not drag the average down.
+    db.add_all([
+        FactBingQueryStat(client_id=client_a.id, week_start=date(2026, 11, 9), query="seo agency", query_key="seo agency",
+                          impressions=300, clicks=0, avg_impression_position=None),
+        FactBingQueryStat(client_id=client_a.id, week_start=date(2026, 11, 2), query="seo audit", query_key="seo audit",
+                          impressions=50, clicks=0, avg_impression_position=Decimal("0")),
+    ])
 
     # Visibility: Watchlist + SERP ranking
     bucket = WatchlistBucket(client_id=client_a.id, name="Core", name_key="core", sort_order=0)
@@ -170,6 +177,10 @@ def test_build_pillars_snapshot_and_csv(db, client_a: Client):
     assert pillars["visibility"]["gsc"]["clicks"]["total_90d"] == 90.0
     assert pillars["visibility"]["gsc"]["clicks"]["avg_30d"] == 30.0
     assert pillars["visibility"]["bing"]["clicks"]["total_90d"] == 15.0
+    assert pillars["visibility"]["bing"]["impressions"]["total_90d"] == 450.0
+    # Weighted over the impressions that have a position: 4.0, not 400 / 450.
+    assert pillars["visibility"]["bing"]["avg_position_30d"] == 4.0
+    assert pillars["visibility"]["bing"]["avg_position_90d"] == 4.0
     assert pillars["visibility"]["watchlist"]["tracked_keywords"] == 1
     assert pillars["visibility"]["watchlist"]["paired_ai_prompts"] == 1
     assert pillars["visibility"]["watchlist"]["top_3"] == 1

@@ -334,3 +334,27 @@ def test_the_endpoints_say_what_is_wrong_in_words(client, db, client_a, admin_us
     assert bad.status_code == 400 and "sessions" in bad.json()["detail"]
     nodata = client.get(f"/clients/{client_a.id}/baseline/series", headers=headers)
     assert nodata.status_code == 400 and "lead conversion" in nodata.json()["detail"]
+
+
+def test_build_result_projects_search_console_only_with_bing_as_reference(monkeypatch):
+    """Google and Bing are never added together: the projection's search inputs are Search Console's, Bing sits beside."""
+    from datetime import date as _date
+
+    from app.services import baseline_pillars, baseline_series
+
+    monkeypatch.setattr(baseline_series, "series_from_ga4", lambda *a, **k: ([], {"as_of": _date(2026, 11, 30), "lead_events": ["form_submit"], "notes": []}))
+    monkeypatch.setattr(baseline_pillars, "build_pillars_snapshot", lambda *a, **k: {"visibility": {
+        "gsc": {"impressions": {"avg_30d": 1000.0}, "clicks": {"avg_30d": 50.0}},
+        "bing": {"impressions": {"avg_30d": 300.0}, "clicks": {"avg_30d": 12.0}},
+    }})
+    seen = {}
+
+    def fake_analyze(rows, **kwargs):
+        seen.update(kwargs)
+        return {}
+
+    monkeypatch.setattr(baseline_series, "analyze", fake_analyze)
+    monkeypatch.setattr(baseline_series, "plan_for_client", lambda *a, **k: None)
+    out = baseline_series.build_result(None, object())
+    assert (seen["monthly_gsc_impressions"], seen["monthly_gsc_clicks"]) == (1000.0, 50.0)
+    assert out["bing_reference"] == {"monthly_impressions": 300.0, "monthly_clicks": 12.0}

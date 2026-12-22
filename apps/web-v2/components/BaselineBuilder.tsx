@@ -699,8 +699,8 @@ export function BaselineBuilder({
                     accent={cp.month === analysis.projection.goal_horizon_months}
                     label={cp.label}
                     primary={`${fmt(cp.monthly_leads, 1)} ${noun.plural}`}
-                    secondary={`${fmt(cp.monthly_sessions)} sessions${cp.monthly_gsc_clicks != null ? ` · ${fmt(cp.monthly_gsc_clicks)} clicks` : ""}`}
-                    footnote={`${fmt(cp.leads_per_100_visits, 2)} per 100 visits${cp.monthly_gsc_impressions != null ? ` · ${fmt(cp.monthly_gsc_impressions)} impr` : ""}${cp.ai_visibility_pct != null ? ` · ${cp.ai_visibility_pct}% AI` : ""}`}
+                    secondary={`${fmt(cp.monthly_sessions)} sessions${cp.monthly_gsc_clicks != null ? ` · ${fmt(cp.monthly_gsc_clicks)} Search Console clicks` : ""}`}
+                    footnote={`${fmt(cp.leads_per_100_visits, 2)} per 100 visits${cp.monthly_gsc_impressions != null ? ` · ${fmt(cp.monthly_gsc_impressions)} Search Console impr` : ""}${cp.ai_visibility_pct != null ? ` · ${cp.ai_visibility_pct}% AI` : ""}`}
                   />
                 ))}
               </div>
@@ -806,7 +806,7 @@ export function BaselineBuilder({
               </div>
             </label>
             <label className="flex flex-col text-sm">
-              <span className="font-semibold">12-month visibility goal (GSC + Bing impr/mo)</span>
+              <span className="font-semibold">12-month Search Console impressions goal (impr/mo, Bing not included)</span>
               <div className="mt-auto pt-1">
                 <input
                   type="number"

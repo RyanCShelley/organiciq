@@ -494,12 +494,17 @@ def test_overview_query_count_is_bounded_no_n_plus_1(client, db, tier, admin_use
     assert len(queries) <= 12, f"Expected <= 12 queries, got {len(queries)}: {queries}"
 
 
-def test_bing_sits_beside_google_for_every_client_and_goals_count_both(client, db, client_a, admin_user):
+def test_bing_sits_beside_google_for_every_client_and_goals_are_search_console_only(client, db, client_a, admin_user):
     """Impressions and clicks are Google's, with Google's change beside them; Bing has its own line for every client,
-    goal or not; goal progress is Google + Bing, the basis the goals are set on."""
+    goal or not; goal progress is Search Console only: Bing is never added in."""
     from app.models.bing_stats import FactBingQueryStat
 
     as_of = date(2026, 11, 30)
+    client_a.baseline_as_of = date(2026, 10, 1)
+    client_a.baseline_projection_json = {
+        "baseline_as_of": "2026-10-01",
+        "checkpoints": [{"month": 0, "monthly_leads": 10}, {"month": 3, "monthly_leads": 20, "monthly_gsc_impressions": 2000, "monthly_gsc_clicks": 100}],
+    }
     _add_gsc(db, client_a.id, as_of - timedelta(days=3), impressions=1000, clicks=50, avg_pos=5)
     _add_gsc(db, client_a.id, as_of - timedelta(days=33), impressions=800, clicks=40, avg_pos=6)
     for week, imp, clk in ((date(2026, 11, 9), 300, 12), (date(2026, 10, 12), 200, 8)):
@@ -511,5 +516,7 @@ def test_bing_sits_beside_google_for_every_client_and_goals_count_both(client, d
     assert row["impressions"] == 1000 and row["impressions_change_pct"] == 25.0  # Google against Google
     assert row["clicks"] == 50
     assert row["bing_impressions"] == 300 and row["bing_clicks"] == 12 and row["bing_impressions_change_pct"] == 50.0
-    if row["current_impressions_goal"]:
-        assert row["impressions_goal_progress_pct"] == round(1300 / row["current_impressions_goal"] * 100, 1)
+    assert row["current_impressions_goal"] and row["current_clicks_goal"]
+    # Google's 1,000 impressions and 50 clicks only, not 1,300 and 62 with Bing's added in.
+    assert row["impressions_goal_progress_pct"] == round(1000 / row["current_impressions_goal"] * 100, 1)
+    assert row["clicks_goal_progress_pct"] == round(50 / row["current_clicks_goal"] * 100, 1)

@@ -198,15 +198,15 @@ def visibility_signals(
 
     from app.services.dashboard import period_lead_goal
     from app.services.decision_measurements import monthly_keyword_trend
-    from app.services.lead_goals import bing_search_totals, current_pillar_goals
+    from app.services.lead_goals import current_pillar_goals
 
     pillar = current_pillar_goals(client, on=today)
     impr_28d = impressions(recent_start, recent_end)
-    bing_impr_28d, _ = bing_search_totals(db, client.id, recent_start, recent_end)
     impr_goal, _ = period_lead_goal(pillar["monthly_gsc_impressions"], recent_start, recent_end)
+    # A Search Console goal, measured against Search Console only: Bing is never added in.
     impr_progress = (
-        round((((impr_28d or 0.0) + bing_impr_28d) / impr_goal) * 100.0, 1)
-        if impr_goal and (impr_28d is not None or bing_impr_28d > 0)
+        round((impr_28d / impr_goal) * 100.0, 1)
+        if impr_goal and impr_28d is not None
         else None
     )
     ai_mention = float(stats["mention_pct"]) if stats else None
@@ -313,14 +313,13 @@ def traffic_signals(
     # comparison because its other half is Search Console impressions.
     from app.services.dashboard import period_lead_goal
     from app.services.decision_measurements import session_totals
-    from app.services.lead_goals import bing_search_totals, current_pillar_goals
+    from app.services.lead_goals import current_pillar_goals
 
     all_now = session_totals(db, client.id, recent_start, recent_end)
     all_before = session_totals(db, client.id, prior_start, prior_end)
     organic_now = all_now["channels"].get("organic_search")
     organic_before = all_before["channels"].get("organic_search")
     pillar = current_pillar_goals(client, on=today)
-    _bing_impr_28d, bing_clicks_28d = bing_search_totals(db, client.id, recent_start, recent_end)
     sessions_goal, _ = period_lead_goal(pillar["monthly_sessions"], recent_start, recent_end)
     sessions_progress = (
         round((all_now["total"] / sessions_goal) * 100.0, 1)
@@ -328,9 +327,10 @@ def traffic_signals(
         else None
     )
     clicks_goal, _ = period_lead_goal(pillar["monthly_gsc_clicks"], recent_start, recent_end)
+    # A Search Console goal, measured against Search Console clicks only.
     clicks_progress = (
-        round((((ctr["actual_clicks"] or 0.0) + bing_clicks_28d) / clicks_goal) * 100.0, 1)
-        if clicks_goal and (ctr["actual_clicks"] is not None or bing_clicks_28d > 0)
+        round((ctr["actual_clicks"] / clicks_goal) * 100.0, 1)
+        if clicks_goal and ctr["actual_clicks"] is not None
         else None
     )
 

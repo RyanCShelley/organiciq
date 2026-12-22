@@ -29,7 +29,7 @@ export type ClientOverviewItem = {
   avg_position: number | null;
   avg_position_change?: number | null;
   impressions_change_pct: number | null;
-  /** Bing, shown beside Google (impressions and clicks above are Google only). Goal progress is Google + Bing. */
+  /** Bing, shown beside Google (impressions and clicks above are Google only). Goal progress is Search Console only: sources are never added together. */
   bing_impressions?: number | null;
   bing_clicks?: number | null;
   bing_impressions_change_pct?: number | null;

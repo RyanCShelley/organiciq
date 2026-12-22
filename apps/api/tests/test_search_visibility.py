@@ -362,6 +362,8 @@ def test_all_search_counts_every_term_with_site_totals_and_a_brand_split(client,
     out = get(client, client_a, admin_user).json()["all_search"]
     g = out["google"]
     assert g["site_totals"] is True
+    # Never added to Bing, and each side says what it counts: Bing has no site total.
+    assert (g["basis"], out["bing"]["basis"]) == ("site_totals", "listed_searches")
     assert (g["now"]["clicks"], g["now"]["impressions"]) == (120, 900)  # the property's totals, not the listed sum
     assert (g["now"]["listed_clicks"], g["now"]["listed_impressions"]) == (90, 634)
     assert (g["now"]["terms"], g["now"]["page_one"]) == (5, 3)

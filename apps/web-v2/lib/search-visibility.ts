@@ -55,8 +55,9 @@ export type SvAllTotals = {
 };
 export type SvAllPair = { now: SvAllTotals; before: SvAllTotals };
 export type SvAllSearch = {
-  google: SvAllPair & { brand: SvAllPair; non_brand: SvAllPair; site_totals: boolean };
-  bing: SvAllPair & { from: string | null; to: string | null };
+  /** `basis`: what the clicks and impressions count. Google and Bing are never added together. */
+  google: SvAllPair & { brand: SvAllPair; non_brand: SvAllPair; site_totals: boolean; basis?: "site_totals" | "listed_searches" };
+  bing: SvAllPair & { from: string | null; to: string | null; basis?: "listed_searches" };
   watchlist: { terms: number; google: SvAllTotals; bing: SvAllTotals };
   brand_words: string[];
 };

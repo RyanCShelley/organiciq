@@ -390,7 +390,7 @@ export function AllClientsOverview({ data }: { data: ClientsOverviewResponse }) 
                 onSort={handleSort}
               />
               <SortHeader
-                label="Impressions (Google · Bing)"
+                label="Impressions (Search Console · Bing)"
                 column="impressions"
                 activeKey={sortKey}
                 dir={sortDir}
@@ -414,7 +414,7 @@ export function AllClientsOverview({ data }: { data: ClientsOverviewResponse }) 
                 onSort={handleSort}
               />
               <SortHeader
-                label="Search Clicks (Google · Bing)"
+                label="Search Clicks (Search Console · Bing)"
                 column="clicks"
                 activeKey={sortKey}
                 dir={sortDir}
@@ -522,7 +522,7 @@ export function AllClientsOverview({ data }: { data: ClientsOverviewResponse }) 
                       ) : null}
                       {row.current_impressions_goal != null ? (
                         <div className="text-xs text-[var(--text-secondary)]">
-                          Google + Bing goal {formatNumber(row.current_impressions_goal)}
+                          Search Console goal {formatNumber(row.current_impressions_goal)}
                           {row.impressions_goal_progress_pct != null
                             ? ` (${Math.round(row.impressions_goal_progress_pct)}%)`
                             : ""}
@@ -568,7 +568,7 @@ export function AllClientsOverview({ data }: { data: ClientsOverviewResponse }) 
                       ) : null}
                       {row.current_clicks_goal != null ? (
                         <div className="text-xs text-[var(--text-secondary)]">
-                          Google + Bing goal {formatNumber(row.current_clicks_goal)}
+                          Search Console goal {formatNumber(row.current_clicks_goal)}
                           {row.clicks_goal_progress_pct != null
                             ? ` (${Math.round(row.clicks_goal_progress_pct)}%)`
                             : ""}
