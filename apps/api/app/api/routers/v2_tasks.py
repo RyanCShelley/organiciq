@@ -54,7 +54,12 @@ class TaskPartUpdate(BaseModel):
     custom: bool | None = None
 
 
-class TaskIn(BaseModel):
+class TaskRouting(BaseModel):
+    owner_role: Literal["Technical SEO/GEO", "Content", "Developer", "Strategy"] | None = None
+    priority: Literal["High", "Normal", "Low"] | None = None
+
+
+class TaskIn(TaskRouting):
     month: str
     kind: Literal["prescription", "suggestion", "growth_action"]
     rule_id: str = Field(min_length=1, max_length=16)
@@ -86,7 +91,7 @@ class TaskRejectIn(BaseModel):
     rejection_note: str | None = Field(default=None, max_length=2000)
 
 
-class TaskUpdate(BaseModel):
+class TaskUpdate(TaskRouting):
     assignee_email: str | None = None
     due: date | None = None
     status: Literal["confirmed", "shipped", "dropped", "rejected"] | None = None
@@ -146,6 +151,8 @@ def _out(task: EngineTask) -> dict:
         "status": task.status,
         "confirmed_by": task.confirmed_by,
         "confirmed_at": task.confirmed_at.isoformat() if task.confirmed_at else None,
+        "owner_role": task.owner_role,
+        "priority": task.priority,
         "assignee_email": task.assignee_email,
         "due": task.due.isoformat() if task.due else None,
         "teamwork_task_id": task.teamwork_task_id,
@@ -176,7 +183,23 @@ def _pages_used(rows) -> int:
     return len({normalize_url(r.page_url) or r.page_url for r in rows if r.status in COUNTED})
 
 
-def _find_task(db: Session, client: Client, month: str, rule_id: str, search: str, page_url: str) -> EngineTask | None:
+def _find_task(
+    db: Session, client: Client, month: str, rule_id: str, search: str, page_url: str, *, include_leftover: bool = False,
+) -> EngineTask | None:
+    if rule_id.startswith("SH-"):
+        # A crawl finding belongs to the exact URL, including case and query parameters.
+        scope = EngineTask.month == month
+        if include_leftover:
+            scope = or_(scope, (EngineTask.month < month) & EngineTask.status.in_(UNFINISHED))
+        return (
+            db.query(EngineTask)
+            .filter(
+                EngineTask.client_id == client.id, scope, EngineTask.rule_id == rule_id,
+                EngineTask.search == search, EngineTask.page_url == page_url,
+            )
+            .order_by(EngineTask.month.desc())
+            .first()
+        )
     urls = url_variants(page_url) or [page_url]
     lower_urls = list({u.lower() for u in urls})
     return (
@@ -286,7 +309,12 @@ def confirm_task(
     """Confirm a prescription or suggestion as a task. Confirming the same one twice returns the first."""
     month = _month(payload.month)
     search = " ".join(payload.search.lower().split()) or "(page)"
-    task = _find_task(db, client, month, payload.rule_id, search, payload.page)
+    if payload.rule_id.startswith("SH-"):
+        # Lock a stable row even when there is no task yet. A competing approval
+        # will see the committed task and return it with its original routing.
+        db.query(Client.id).filter(Client.id == client.id).with_for_update().one()
+        search = "(page)"
+    task = _find_task(db, client, month, payload.rule_id, search, payload.page, include_leftover=True)
     created = task is None
     if task is None:
         task = EngineTask(
@@ -305,6 +333,7 @@ def confirm_task(
         task.rejected_at = None
         created = True
     if created:
+        task.owner_role, task.priority = payload.owner_role, payload.priority
         task.title, task.why, task.steps = payload.title, payload.why, list(payload.steps)
         task.done_when, task.metric, task.effort_min = payload.done_when, payload.metric, payload.effort_min
         task.evidence = list(payload.evidence)
@@ -464,6 +493,10 @@ def update_task(
 ) -> dict:
     task = _get(db, client, task_id)
     reason = _validate_rejection_reason(payload.rejection_reason)
+    if "owner_role" in payload.model_fields_set:
+        task.owner_role = payload.owner_role
+    if "priority" in payload.model_fields_set:
+        task.priority = payload.priority
     if payload.clear_assignee:
         task.assignee_email = None
     elif payload.assignee_email is not None:
@@ -658,6 +691,13 @@ def _description(task: EngineTask, client: Client) -> tuple[str, str]:
         record_url=f"{get_settings().web_v2_app_url.rstrip('/')}/{client.slug}/engine",
         why_label="Goal" if task.kind == "growth_action" else "Why this page",
     )
+    routing = []
+    if task.owner_role:
+        routing.append(f"Responsible team: {task.owner_role}")
+    if task.priority:
+        routing.append(f"Priority: {task.priority}")
+    if routing:
+        text = "\n".join(routing) + "\n\n" + text
     if task.steps and task.kind == "growth_action":
         text += _growth_checklist(task)
     elif task.steps:
@@ -665,6 +705,8 @@ def _description(task: EngineTask, client: Client) -> tuple[str, str]:
     if task.evidence:
         # Nothing here is work. It is what the recommendation rests on, for whoever wants to check it.
         text += ("\n\nData (reference only)\n" if task.kind == "growth_action" else "\n\nEvidence and limitations\n") + "\n".join(task.evidence)
+    if task.rule_id.startswith("SH-"):
+        return name, text + f"\n\nSite Health finding approved by {task.confirmed_by} for {task.month}."
     origin = (
         "Recommended by the Decision engine from a check of the page and its data."
         if task.kind == "prescription"
@@ -716,7 +758,7 @@ def send_task(
         db.commit()
     pending = teamwork_subtasks.send(
         db, task, task.teamwork_task_id, subs,
-        due=task.due.isoformat() if task.due else None, assignee=assignee,
+        due=task.due.isoformat() if task.due else None, assignee=assignee, lock_each=True,
     )
     db.refresh(task)
     return {**_out(task), "subtasks_pending": pending}

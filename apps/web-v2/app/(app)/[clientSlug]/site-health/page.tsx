@@ -1,5 +1,7 @@
 import { notFound } from "next/navigation";
 
+import type { TaskPlan } from "@/lib/engine";
+import { currentMonth } from "@/lib/focus";
 import { SiteHealth } from "@/components/SiteHealth";
 import { ApiError, apiFetch } from "@/lib/api";
 import { findClient } from "@/lib/clients";
@@ -31,9 +33,12 @@ export default async function SiteHealthPage({
     error = e instanceof ApiError ? e.message : "Site health could not be read: the API did not answer.";
   }
 
+  const workMonth = currentMonth();
+  const plan = result?.data ? await apiFetch<TaskPlan>(`/v2/engine/tasks?month=${workMonth}`, { clientId: client.id }).catch(() => null) : null;
+  const tasks = plan ? [...plan.tasks, ...(plan.leftover ?? [])].filter(t => t.rule_id.startsWith("SH-")) : null;
   return (
     <>
-      <SiteHealth client={client} result={result} error={error} />
+      <SiteHealth initial={{ month: workMonth, tasks }} client={client} result={result} error={error} />
     </>
   );
 }

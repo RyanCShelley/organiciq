@@ -172,6 +172,16 @@ def check_task(db: Session, client: Client, task: EngineTask, *, force: bool = F
     summary = {"checked": len(wanted), "live": 0, "unreadable": None}
     if not wanted:
         return summary
+    if task.rule_id.startswith("SH-"):
+        # A single fetch cannot establish that a crawl finding was resolved.
+        # Avoid daily repeat requests to these URLs and guide manual checks.
+        summary["checked"] = 0
+        if force:
+            for i in wanted:
+                parts[i]["last_check"] = _stamp("cannot", "Run a new Site Health crawl and review this finding before marking it done.")
+            task.parts = parts
+            db.commit()
+        return summary
     try:
         found = read_page(task.page_url, client.domain, fetch or _live_fetch)
         parsed = parse_fetched(found)

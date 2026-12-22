@@ -1,6 +1,7 @@
 import type { ShCheck, ShData, ShPageEntry, ShPageIssue, ShSignal } from "@/lib/site-health";
 
-export type FixOwner = "Developer" | "Content" | "SEO";
+import type { WorkRole } from "./engine";
+export type FixOwner = WorkRole;
 
 export type FixScoreGain = {
   weight: number;
@@ -91,27 +92,14 @@ function templateGroups(urls: string[]): FixGroup[] {
   ];
 }
 
-const OWNER_MAP: Record<string, FixOwner> = {
-  schema: "Developer",
-  indexation: "Developer",
-  redirects: "Developer",
-  canonicals: "Developer",
-  site_files: "Developer",
-  faq: "Developer",
-  crawler: "Developer",
-  citation: "Content",
-  depth: "Content",
-  attribution: "Content",
-  titles: "SEO",
-  dup_titles: "SEO",
-  descriptions: "SEO",
-  dup_descriptions: "SEO",
-  entity: "SEO",
-  extractability: "Content",
-  trust: "Content",
-  links: "SEO",
-  graph: "SEO",
-};
+export function suggestedOwner(source: "seo" | "geo", key: string): FixOwner {
+  if (["titles", "dup_titles", "descriptions", "dup_descriptions", "missing_titles",
+       "duplicate_titles", "missing_descriptions", "duplicate_descriptions",
+       "trust", "extractability", "depth", "attribution"].includes(key)) return "Content";
+  if (key === "citation") return "Strategy";
+  if (key === "links" && source === "geo") return "Content";
+  return "Technical SEO/GEO";
+}
 
 type CopySpec = {
   name: string;
@@ -356,7 +344,7 @@ function buildGeoGroups(s: ShSignal, clientSlug: string): FixGroup[] {
       items: s.items.map((i) => ({
         a: i.url ? shortPath(i.url) : i.subject || i.text,
         b: i.url ? i.problem || i.subject || undefined : i.problem || undefined,
-        c: OWNER_MAP[s.key] ?? "Fix",
+        c: suggestedOwner("geo", s.key),
         href: i.url ?? undefined,
       })),
       totalCount: s.affected,
@@ -399,7 +387,7 @@ export function buildUnifiedFixes(
         totalGain,
         affected,
         unit: "pages",
-        owner: "Developer",
+        owner: "Technical SEO/GEO",
         problem: "Some pages have missing, invalid or incomplete structured data.",
         steps: ["Review Machine Readability for the expected types and validation errors on each affected page."],
         toolLink: toolLinkFor("schema", clientSlug),
@@ -427,7 +415,7 @@ export function buildUnifiedFixes(
         totalGain: g,
         affected: c.affected,
         unit: copy?.unit ?? "pages",
-        owner: OWNER_MAP[c.key] ?? "SEO",
+        owner: suggestedOwner("seo", c.key),
         problem: copy ? copy.problem(c.affected, c.total) : c.detail,
         steps: copy?.steps ?? [c.detail],
         note: copy?.note,
@@ -453,7 +441,7 @@ export function buildUnifiedFixes(
         totalGain: g,
         affected: s.affected,
         unit: copy?.unit ?? "items",
-        owner: OWNER_MAP[s.key] ?? "Content",
+        owner: suggestedOwner("geo", s.key),
         problem: copy ? copy.problem(s.affected) : s.summary || s.note,
         steps: copy?.steps ?? [...new Set(s.items.map((i) => i.fix || i.text))].slice(0, 5),
         note: s.note,

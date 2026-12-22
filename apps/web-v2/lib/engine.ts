@@ -335,7 +335,13 @@ export type TaskPart = {
   done_by: string | null;
 };
 
-export type EngineTask = {
+export const WORK_ROLES = ["Technical SEO/GEO", "Content", "Developer", "Strategy"] as const;
+export const WORK_PRIORITIES = ["High", "Normal", "Low"] as const;
+export type WorkRole = typeof WORK_ROLES[number];
+export type WorkPriority = typeof WORK_PRIORITIES[number];
+export type WorkRouting = { owner_role?: WorkRole | null; priority?: WorkPriority | null };
+
+export type EngineTask = WorkRouting & {
   id: string;
   month: string;
   /** The month it was first planned for, when it was left unfinished and moved to a later one. */
@@ -406,7 +412,7 @@ export type TaskPartInput = {
   custom?: boolean;
 };
 
-export type TaskDraft = {
+export type TaskDraft = WorkRouting & {
   kind: "prescription" | "suggestion" | "growth_action";
   rule_id: string;
   search: string;
