@@ -170,23 +170,31 @@ def test_edges_to_uncrawled_urls_are_dropped(monkeypatch):
     assert all(e.to_url in {p.normalized_url for p in result.pages} for e in result.links)
 
 
-def test_slash_variants_of_the_same_target_become_one_edge(monkeypatch):
-    """
-    Links are deduped per page by absolute URL, but `/x` and `/x/` normalize to
-    one target. Without merging on the stored grain the crawl writes two rows for
-    one pair and the whole job fails on the unique constraint — which is how this
-    was found, on a page linking both forms of /contact.
-    """
+def test_slash_variants_preserve_a_broken_target_without_duplicate_edges(monkeypatch):
+    """Each stored pair is unique, even when one spelling works and the other fails."""
+    from datetime import date
+
+    from app.ingestion.crawler.pipeline import _link_rows
+
     pages = {f"/p{i}": "<p>plain</p>" for i in range(12)}
-    pages["/"] = '<p>a <a href="/contact">contact</a> and <a href="/contact/">contact us</a></p>'
+    pages["/"] = (
+        '<p><a href="/contact">contact</a> and <a href="/contact/">contact us</a>'
+        ' or <a href="/contact?utm_source=home">get in touch</a></p>'
+    )
     pages["/contact"] = "<p>contact</p>"
 
     result = _crawl(pages, monkeypatch)
-    to_contact = [
-        e for e in result.links if e.from_url.rstrip("/").endswith("example.com") and "contact" in e.to_url
-    ]
+    root = "https://example.com/"
+    contact = root + "contact"
+    statuses = {p.normalized_url: p.status_code for p in result.pages}
+    assert statuses[contact] == 200
+    assert statuses[contact + "/"] == 404
 
-    assert len(to_contact) == 1, "one pair, one edge"
-    # Three placements merged: the nav link plus both body forms.
-    assert to_contact[0].occurrences == 3
-    assert to_contact[0].in_content is True, "an editorial placement wins over the nav one"
+    rows = _link_rows(None, result, snapshot_date=date(2026, 12, 22))
+    assert len({(r["from_url"], r["to_url"]) for r in rows}) == len(rows)
+    links = {r["to_url"]: r for r in rows if r["from_url"] == root}
+    # Navigation, body and tracking variant share one healthy destination.
+    assert links[contact]["occurrences"] == 3
+    assert links[contact]["in_content"] is True
+    assert links[contact + "/"]["occurrences"] == 1
+    assert links[contact + "/"]["in_content"] is True
