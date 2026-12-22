@@ -20,7 +20,7 @@ from app.models.client import Client
 from app.models.config import OrganicChannel
 from app.models.ga4 import FactGa4Event, FactGa4Traffic
 from app.models.gsc import FactGscDaily
-from app.models.llm_visibility import LlmResponse, LlmRun
+from app.models.llm_visibility import ClientLlmSettings, LlmResponse, LlmRun
 from app.models.seranking import FactSerRanking
 from app.models.site_health import SiteHealthSnapshot
 from app.models.watchlist import WatchlistKeyword
@@ -163,15 +163,12 @@ def _llm_pillar(db: Session, client: Client, end_date: date) -> dict[str, Any]:
         }
     rows = llm_report.headline(db.query(LlmResponse).filter(LlmResponse.run_id == run.id).all())
     summary = llm_report.summary(rows, None)
-    valid = [r for r in rows if not r.error and not r.asked_by_name]
-    sov_pct = (
-        round((sum(1 for r in valid if r.brand_mentioned) / len(valid)) * 100.0, 1)
-        if valid
-        else None
-    )
+    brand = (db.query(ClientLlmSettings.brand_name).filter(ClientLlmSettings.client_id == client.id).scalar() or client.client_name or "").strip()
+    me = next((s for s in llm_report.pooled_share_of_voice(rows, brand) if s["is_self"]), None)
+    sov_pct = me["share_pct"] if me else None
     return {
         "run_date": run.started_at.date().isoformat(),
-        "visibility_rate_pct": round(float(summary["visibility_rate"]["current"]) * 100.0, 1),
+        "visibility_rate_pct": round(float(summary["visibility_rate"]["current"]) * 100.0, 1) if summary["visibility_rate"]["current"] is not None else None,
         "mentions": int(summary["mentions"]["current"]),
         "citations": int(summary["citations"]["current"]),
         "share_of_voice_pct": sov_pct,

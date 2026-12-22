@@ -79,11 +79,11 @@ def brand_check(rows: Iterable[Any]) -> dict[str, Any]:
     }
 
 
-def _pair(current: float, previous: float | None, scale: float = 1.0) -> dict[str, float | None]:
+def _pair(current: float | None, previous: float | None, scale: float = 1.0) -> dict[str, float | None]:
     """`scale` brings a previous count to the current side's number of runs (a month with 1 run so far against one with 4), so counts compare like with like."""
     if previous is not None and scale != 1.0:
         previous = round(previous * scale, 1)
-    return {"current": current, "previous": previous, "delta": None if previous is None else round(current - previous, 4)}
+    return {"current": current, "previous": previous, "delta": None if previous is None or current is None else round(current - previous, 4)}
 
 
 def _score(visibility: str | None) -> int:
@@ -149,16 +149,26 @@ def _sov_bucket(rows: list[Any], brand: str) -> dict[str, dict[str, Any]]:
     return out
 
 
+def _mentions(bucket: dict[str, Any]) -> int:
+    return sum(info["count"] for info in bucket["brands"].values())
+
+
 def share_of_voice(current: list[Any], previous: list[Any] | None, brand: str, prev_scale: float = 1.0) -> list[dict[str, Any]]:
+    """Each brand's share of all brand mentions in a topic's answers: the client against its competitors.
+
+    Shares in a topic add up to 1. This is the app's one definition of AI share of voice; the share of answers that
+    mention or cite the client is AI visibility (`summary`'s visibility_rate), a different measure.
+    """
     cur = _sov_bucket(current, brand)
     prev = _sov_bucket(previous, brand) if previous is not None else None
     out = []
     for cluster, bucket in cur.items():
         pbucket = prev.get(cluster) if prev is not None else None
+        named, pnamed = _mentions(bucket), (_mentions(pbucket) if pbucket else 0)
         for name, info in bucket["brands"].items():
-            share = round(info["count"] / bucket["total"], 4) if bucket["total"] else 0.0
+            share = round(info["count"] / named, 4) if named else None
             pinfo = pbucket["brands"].get(name) if pbucket else None
-            prev_share = (round(pinfo["count"] / pbucket["total"], 4) if pinfo and pbucket["total"] else 0.0) if pbucket else None
+            prev_share = (round(pinfo["count"] / pnamed, 4) if pinfo and pnamed else (0.0 if pnamed else None)) if pbucket else None
             out.append(
                 {
                     "topic_cluster": cluster,
@@ -170,6 +180,26 @@ def share_of_voice(current: list[Any], previous: list[Any] | None, brand: str, p
                 }
             )
     out.sort(key=lambda r: (r["topic_cluster"], -r["mentions"]["current"]))
+    return out
+
+
+def pooled_share_of_voice(rows: Iterable[Any], brand: str) -> list[dict[str, Any]]:
+    """`share_of_voice` across every topic at once: each brand's share of all brand mentions, as a percentage.
+
+    The client always has a row (0% when unnamed); `share_pct` is None for every brand when no answer named anyone.
+    """
+    counts: Counter[str] = Counter()
+    for r in _valid(rows):
+        if r.brand_mentioned:
+            counts[brand] += 1
+        for name in set(r.competitors_mentioned or []):
+            if name != brand:
+                counts[name] += 1
+    total = sum(counts.values())
+    out = [{"name": n, "mentions": c, "share_pct": round(c / total * 100, 1) if total else None, "is_self": n == brand} for n, c in counts.items()]
+    if brand not in counts:
+        out.append({"name": brand, "mentions": 0, "share_pct": 0.0 if total else None, "is_self": True})
+    out.sort(key=lambda r: (-(r["share_pct"] or 0), r["name"]))
     return out
 
 
@@ -231,8 +261,9 @@ def summary(current: list[Any], previous: list[Any] | None, prev_scale: float = 
     pm = pc = pv = pn = None
     if previous is not None:
         pm, pc, pv, pn = tally(previous)
-    rate = round(v / n, 4) if n else 0.0
-    prev_rate = round(pv / pn, 4) if pn else (0.0 if previous is not None else None)
+    # AI visibility: answers that mention or cite the client ÷ answers that worked. No answers is unmeasured, not 0%.
+    rate = round(v / n, 4) if n else None
+    prev_rate = round(pv / pn, 4) if pn else None
     return {
         "mentions": _pair(m, pm, prev_scale),
         "citations": _pair(c, pc, prev_scale),
@@ -297,7 +328,8 @@ def month_share_of_voice(db: Session, client: Client, brand: str, month: str) ->
         for b in buckets:
             bucket = b.get(r["topic_cluster"])
             info = bucket["brands"].get(r["brand"]) if bucket else None
-            shares.append(round(info["count"] / bucket["total"], 4) if bucket and info is not None and bucket["total"] else (0.0 if bucket else None))
+            named = _mentions(bucket) if bucket else 0
+            shares.append(round(info["count"] / named, 4) if info is not None and named else (0.0 if named else None))
         r["by_run"] = shares
     return {
         "month": month, "months": run_months(db, client), "brand": brand,

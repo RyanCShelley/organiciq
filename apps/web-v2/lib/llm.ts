@@ -74,7 +74,7 @@ export type LlmOverview = {
   queries?: QueryRow[];
   movers?: { improved: QueryRow[]; declined: QueryRow[] };
   /** `all_search`: every platform in the run was asked with web search on. */
-  trend?: { run_id: string; started_at: string; visibility_rate: number; mentions: number; citations: number; all_search?: boolean }[];
+  trend?: { run_id: string; started_at: string; visibility_rate: number | null; mentions: number; citations: number; all_search?: boolean }[];
   /** Each platform's answers with search on and from memory, side by side. A side is null where the run has none. */
   readings?: { platform: string; memory: ReadingCount | null; search: ReadingCount | null }[];
   errors?: { platform: string; message: string; count: number }[];

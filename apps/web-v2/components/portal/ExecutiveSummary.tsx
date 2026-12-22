@@ -178,13 +178,13 @@ export function ExecutiveSummary({ report }: { report: ExecReport }) {
 
       {d.ai_vendors.length ? (
         <section>
-          <H sub={`How often each vendor is named in AI answers, from ${d.ai_runs} check${d.ai_runs === 1 ? "" : "s"}.`}>AI share of voice</H>
+          <H sub={`Each vendor&apos;s share of all vendor mentions in AI answers, from ${d.ai_runs} check${d.ai_runs === 1 ? "" : "s"}.`}>AI share of voice</H>
           <div className={`${card} space-y-2.5 p-5`}>
             {d.ai_vendors.map((v) => (
               <div key={v.name} className="grid grid-cols-[8rem_1fr_3rem] items-center gap-3 text-sm">
                 <span className={`truncate ${v.is_self ? "font-bold" : ""}`}>{v.name}{v.is_self ? " (you)" : ""}</span>
-                <div className="h-3 rounded-full bg-slate-100"><div className={`h-3 rounded-full ${v.is_self ? "bg-[var(--brand-teal)]" : "bg-[var(--brand-navy-line)]"}`} style={{ width: `${Math.min(100, v.share_pct)}%` }} /></div>
-                <span className="text-right tabular-nums">{Math.round(v.share_pct)}%</span>
+                <div className="h-3 rounded-full bg-slate-100"><div className={`h-3 rounded-full ${v.is_self ? "bg-[var(--brand-teal)]" : "bg-[var(--brand-navy-line)]"}`} style={{ width: `${Math.min(100, v.share_pct ?? 0)}%` }} /></div>
+                <span className="text-right tabular-nums">{v.share_pct == null ? "–" : `${Math.round(v.share_pct)}%`}</span>
               </div>
             ))}
           </div>

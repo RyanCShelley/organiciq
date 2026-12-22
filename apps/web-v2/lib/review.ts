@@ -24,12 +24,14 @@ export type VisibilityTerm = {
 };
 
 export type AiPair = { current: number; previous: number | null; delta: number | null };
+/** A rate that is unmeasured (null) when no answer came back. */
+export type AiRatePair = { current: number | null; previous: number | null; delta: number | null };
 
 export type VisibilityAi = {
   run_date: string;
   in_month: boolean;
   previous_run_date: string | null;
-  summary: { mentions: AiPair; citations: AiPair; visibility_rate: AiPair; responses: number };
+  summary: { mentions: AiPair; citations: AiPair; visibility_rate: AiRatePair; responses: number };
   platforms: { platform: string; visibility_rate: AiPair; mentions: AiPair; citations: AiPair }[];
   brand_check: { platform: string; answers: number; site_cited: number }[];
 };

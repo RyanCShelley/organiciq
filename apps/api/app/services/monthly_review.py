@@ -330,7 +330,8 @@ def summarise(review: dict) -> list[str]:
             m, c, r = llm["summary"]["mentions"], llm["summary"]["citations"], llm["summary"]["visibility_rate"]
             pooled = llm["in_month"] and llm.get("runs", 1) > 1
             when = (f"across {llm['runs']} runs in {month}" if pooled else f"in the {llm['run_date']} run") if llm["in_month"] else f"in the latest run ({llm['run_date']}, after {month})"
-            ai = f"AI platforms: {round((r['current'] or 0) * 100)}% of discovery answers named or cited the brand {when} ({_n(m['current'], 'mention')}, {_n(c['current'], 'citation')})"
+            ai = (f"AI platforms: {round(r['current'] * 100)}% of discovery answers named or cited the brand {when}" if r["current"] is not None
+                  else f"AI platforms: no discovery answer came back {when}") + f" ({_n(m['current'], 'mention')}, {_n(c['current'], 'citation')})"
             if r["delta"] is not None:
                 ai += f", {'up' if r['delta'] > 0 else 'down' if r['delta'] < 0 else 'unchanged'}" + (f" {abs(round(r['delta'] * 100))} points" if r["delta"] else "") + (" on the month before" if pooled else " on the run before")
             lines.append(ai + ".")

@@ -7,7 +7,6 @@ visibility, and the AI platform checks. Nothing is estimated to fill a gap: a fi
 
 from __future__ import annotations
 
-from collections import Counter
 from datetime import date
 from typing import Any
 
@@ -75,26 +74,11 @@ def _brand(db: Session, client: Client) -> str:
     return (db.query(ClientLlmSettings.brand_name).filter(ClientLlmSettings.client_id == client.id).scalar() or client.client_name or "").strip()
 
 
-def _named(r: Any) -> bool:
-    return bool(r.brand_mentioned or r.url_cited)
-
-
 def _vendor_shares(rows: list[Any], brand: str) -> list[dict[str, Any]]:
-    valid = llm_report._valid(rows)
-    if not valid:
+    """AI share of voice: each vendor's share of all vendor mentions (llm_report.pooled_share_of_voice)."""
+    if not llm_report._valid(rows):
         return []
-    counts: Counter[str] = Counter()
-    for r in valid:
-        if _named(r):
-            counts[brand] += 1
-        for name in set(r.competitors_mentioned or []):
-            counts[name] += 1
-    total = len(valid)
-    out = [{"name": n, "share_pct": round(c / total * 100, 1), "is_self": n == brand} for n, c in counts.items()]
-    if brand not in counts:
-        out.append({"name": brand, "share_pct": 0.0, "is_self": True})
-    out.sort(key=lambda r: (-r["share_pct"], r["name"]))
-    return out
+    return llm_report.pooled_share_of_voice(rows, brand)
 
 
 def _topic_rows(db: Session, client: Client, month: str, llm_rows: list[Any], brand: str) -> list[dict[str, Any]]:
@@ -132,10 +116,10 @@ def _topic_rows(db: Session, client: Client, month: str, llm_rows: list[Any], br
         ai_share, leader = None, None
         if mine:
             shares = _vendor_shares(mine, brand)
-            me = next((v for v in shares if v["is_self"]), {"share_pct": 0.0})
+            me = next((v for v in shares if v["is_self"]), {"share_pct": None})
             ai_share = me["share_pct"]
             top = shares[0] if shares else None
-            leader = {"name": top["name"], "share_pct": top["share_pct"], "is_self": top["is_self"]} if top else None
+            leader = {"name": top["name"], "share_pct": top["share_pct"], "is_self": top["is_self"]} if top and top["share_pct"] is not None else None
         now, then = clicks(keys, a, b), clicks(keys, ya_a, ya_b)
         row = {
             "name": bucket.name, "keywords": len(terms), "searches_per_month": round(demand) if demand else None,
@@ -152,7 +136,7 @@ def _topic_rows(db: Session, client: Client, month: str, llm_rows: list[Any], br
 def _read_out(t: dict[str, Any]) -> str:
     g, a = t["google_heat"], t["ai_heat"]
     leader = t["ai_leader"]
-    lead = f" {leader['name']} appears in {round(leader['share_pct'])}% of AI answers." if leader and not leader["is_self"] else ""
+    lead = f" {leader['name']} has {round(leader['share_pct'])}% of vendor mentions in AI answers." if leader and not leader["is_self"] and leader["share_pct"] is not None else ""
     if g is None and a is None:
         return "Not measured yet: no rank check or AI answers cover this topic."
     if g == "green" and a == "green":
@@ -216,7 +200,7 @@ def build(db: Session, client: Client, month: str) -> dict[str, Any]:
             f"Google clicks: Search Console, {client.domain}, {_month_label(month)} against the same month a year earlier.",
             "Topics: the keywords tracked for this site, grouped as set up in Organic IQ. Clicks are from those tracked terms with brand queries left out.",
             "Google top-10 share of demand: the share of a topic's monthly searches where a tracked keyword ranks in Google's top 10 on the last rank check of the month. It covers tracked keywords, not all demand.",
-            f"AI share of voice: the share of AI answers to the questions asked on each topic that name or link to each vendor, sampled from {len(run_dates)} check{'s' if len(run_dates) != 1 else ''}{f' (latest {run_dates[-1]})' if run_dates else ''}. Figures do not add up to 100% because an answer can name several vendors.",
+            f"AI share of voice: each vendor's share of all vendor mentions in AI answers to the questions asked on each topic, sampled from {len(run_dates)} check{'s' if len(run_dates) != 1 else ''}{f' (latest {run_dates[-1]})' if run_dates else ''}. Shares add up to 100%.",
             "Site health: Organic IQ's own crawl of the site, scored for search (SEO health) and for AI answers (GEO readiness), as on the Site health screen.",
             "Visibility: SE Ranking's visibility score for this site (three-month change) and the latest score for each tracked competitor. Competitor history is not kept, so only their current level is shown. These are estimates, not analytics.",
         ],
