@@ -158,6 +158,7 @@ export function VisibilityCards({ review, cards }: { review: Review; cards: Scor
   const bingChange = bingThen > 0 ? ((bingNow - bingThen) / bingThen) * 100 : null;
   const bingClicks = bingTerms.reduce((n, b) => n + (b.clicks.current ?? 0), 0);
   const bingPageOne = bingTerms.filter((b) => (b.impressions.current ?? 0) >= 10 && b.position.current != null && b.position.current <= 10).length;
+  const aiBefore = llm?.in_month && v.ai_runs && v.ai_runs > 1 ? "the month before" : "the run before";
   const runWhen = llm ? (llm.in_month ? (v.ai_runs && v.ai_runs > 1 ? `${v.ai_runs} runs this month, pooled` : `run of ${llm.run_date}`) : `latest run ${llm.run_date}, after this month`) : "";
   return (
     <div className="space-y-3">
@@ -225,8 +226,9 @@ export function VisibilityCards({ review, cards }: { review: Review; cards: Scor
             label="AI discovery visibility"
             source="AI runs"
             value={rate && rate.current != null ? `${Math.round(rate.current * 100)}%` : "–"}
-            changeNote={pts == null ? undefined : pts === 0 ? "unchanged vs the run before" : `${pts > 0 ? "up" : "down"} ${Math.abs(pts)} ${Math.abs(pts) === 1 ? "point" : "points"} vs the run before`}
-            bar={v.ai_visibility_goal ? v.ai_visibility_progress_pct ?? 0 : undefined}
+            changeNote={pts == null ? undefined : pts === 0 ? `unchanged vs ${aiBefore}` : `${pts > 0 ? "up" : "down"} ${Math.abs(pts)} ${Math.abs(pts) === 1 ? "point" : "points"} vs ${aiBefore}`}
+            // Value, bar and % of target all come from the month's pooled runs (the review recomputes progress from the pooled rate).
+            bar={v.ai_visibility_goal && v.ai_visibility_progress_pct != null ? v.ai_visibility_progress_pct : undefined}
             note={v.ai_visibility_goal ? `${v.ai_visibility_progress_pct != null ? `${Math.round(v.ai_visibility_progress_pct)}% of ` : ""}${v.ai_visibility_goal}% target · ${runWhen}` : `Share of AI answers to discovery prompts that named or cited the brand · ${runWhen}`}
             facts={[
               ["Mentions", num(llm.summary.mentions.current)],

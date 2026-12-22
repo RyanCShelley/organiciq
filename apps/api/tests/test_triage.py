@@ -238,3 +238,11 @@ def test_unmatched_ctr_reference_cannot_choose_traffic_as_a_constraint():
     tests = {t.id: t for t in assess_traffic(TrafficSignals(missed_clicks=150, actual_clicks=50), thresholds=T)}
     assert tests["T1"].status is Status.BLOCKED
     assert tests["T1"].value == 75
+
+
+def test_v5_reads_ai_visibility_over_valid_answers_and_has_no_dead_share_of_voice_check():
+    tests = assess_visibility(VisibilitySignals(ai_mention_pct=12.5, tracked_prompts=8), thresholds=T)
+    v5 = next(t for t in tests if t.id == "V5")
+    assert v5.metric_label == "AI visibility · answers that mention or cite the brand ÷ valid answers"
+    assert v5.value == 12.5 and v5.status is Status.FAIL
+    assert not any(t.id == "V5b" for t in tests)

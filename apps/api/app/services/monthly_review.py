@@ -355,7 +355,11 @@ def summarise(review: dict) -> list[str]:
             lines.append(ai + ".")
             from app.llm_visibility.platforms import DISPLAY
 
-            per = [f"{DISPLAY.get(p['platform'], p['platform'])} {round((p['visibility_rate']['current'] or 0) * 100)}%" for p in llm.get("platforms", [])]
+            per = [
+                f"{DISPLAY.get(p['platform'], p['platform'])} "
+                + ("not measured" if p["visibility_rate"]["current"] is None else f"{round(p['visibility_rate']['current'] * 100)}%")
+                for p in llm.get("platforms", [])
+            ]
             if per:
                 lines.append("AI visibility by platform: " + ", ".join(per) + ".")
             checks = llm.get("brand_check") or []
@@ -412,8 +416,27 @@ def build_review(db: Session, client: Client, month: str) -> dict:
     from app.services.review_visibility import build_visibility  # imported here: it imports this module
 
     result["visibility"] = build_visibility(db, client, month)
+    pool_ai_goal(result)
     result["summary"] = summarise(result)
     return result
+
+
+def pool_ai_goal(result: dict[str, Any]) -> None:
+    """Make the AI card's % of target read from the same pooled figure as its value.
+
+    The dashboard snapshot measures AI visibility from the newest run only; the review shows every run in the month pooled.
+    The progress bar and "% of target" are recomputed from the pooled rate so the card's three numbers agree. With no pooled
+    rate (no valid answers) progress is unknown, not 0%.
+    """
+    goal = result.get("goal")
+    if goal is None:
+        return
+    llm = (result.get("visibility") or {}).get("llm")
+    if not llm:
+        return
+    rate = ((llm.get("summary") or {}).get("visibility_rate") or {}).get("current")
+    target = goal.get("ai_visibility_goal")
+    goal["ai_visibility_progress_pct"] = round(rate * 100 / target * 100, 1) if target and rate is not None else None
 
 
 def _last_day(month: str) -> date:

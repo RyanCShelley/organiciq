@@ -20,11 +20,14 @@ def visibility_detail(db, client_id, current, previous):
 
 
 def prompt_detail(db, client_id, period):
-    """The newest LLM-tracker answer to each prompt on each platform inside the period."""
+    """The newest LLM-tracker answer to each discovery prompt on each platform inside the period.
+
+    Prompts that already name the brand are brand checks, not discovery readings, so they are left out."""
     if not period:
         return []
     from app.llm_visibility import readings
 
     return [{'prompt_id': f"{platform}:{key}", 'prompt': row['prompt'], 'provider': platform, 'observed_on': row['observed_on'],
              'mentioned': row['brand_mentioned'], 'cited': row['brand_cited']}
-            for (platform, key), row in sorted(readings.prompt_readings(db, client_id, period[1], period[0]).items())]
+            for (platform, key), row in sorted(readings.prompt_readings(db, client_id, period[1], period[0]).items())
+            if not row['asked_by_name']]

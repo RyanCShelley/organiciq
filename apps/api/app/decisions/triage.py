@@ -143,11 +143,9 @@ class VisibilitySignals:
     priority_pages_without_reach: int = 0
     priority_pages_declared: bool = False
     page_reach_missing: str | None = None
-    #: Share of tracked prompts that mention the brand, 0-100.
+    #: AI visibility, 0-100: answers that mention or cite the brand ÷ valid answers.
     ai_mention_pct: float | None = None
     tracked_prompts: int = 0
-    ai_sov: float | None = None
-    ai_sov_90d_ago: float | None = None
     checkpoint_month: int | None = None
     impressions_goal: int | None = None
     impressions_goal_progress_pct: float | None = None
@@ -270,13 +268,14 @@ def assess_visibility(
         )
     )
 
-    # V5 — AI answer presence. Two readings, and either one failing fails it.
+    # V5 — AI visibility: answers that mention or cite the brand ÷ valid answers (no errors, no empty answers, no prompt that
+    # already names the brand), from the newest completed LLM tracker run.
     mention = signals.ai_mention_pct if signals.tracked_prompts else None
     results.append(
         _judge(
             "V5",
             "AI answer presence",
-            "Tracked prompts mentioning the brand",
+            "AI visibility · answers that mention or cite the brand ÷ valid answers",
             mention,
             pass_line=t("v5_ai_mention_pct", 20.0),
             missing=None if mention is not None else "no tracked prompts",
@@ -288,21 +287,8 @@ def assess_visibility(
             },
         )
     )
-    sov_drop = None
-    if signals.ai_sov is not None and signals.ai_sov_90d_ago:
-        sov_drop = max(0.0, (signals.ai_sov_90d_ago - signals.ai_sov) / signals.ai_sov_90d_ago * 100.0)
-    if sov_drop is not None:
-        results.append(
-            _judge(
-                "V5b",
-                "AI share of voice trend",
-                "Share of voice lost over 90 days",
-                sov_drop,
-                pass_line=t("v5_ai_sov_drop_pct", 25.0),
-                direction="max",
-                unit="chg",
-            )
-        )
+    # There is no V5b: a share-of-voice trend check used to read a field nothing ever set, so it never ran. AI share of voice
+    # is shown on the LLM screen; it is not a triage rule.
     return results
 
 
