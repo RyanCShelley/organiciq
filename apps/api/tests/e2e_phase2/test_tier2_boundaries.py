@@ -343,7 +343,7 @@ def test_f2_t2_ai_crawler_blocked_and_unpaired_prompts_routing(client, db, clien
         seed_crawl_page(db, client_a, BASE, path, crawl, title=f"Title {path}", desc=f"Desc {path}")
         seed_schema(db, client_a, BASE, path, crawl, kind="Organization", raw_text=org_json)
         seed_schema(db, client_a, BASE, path, crawl, kind="FAQPage")
-    seed_crawl_issue(db, client_a, crawl, "ai_crawlers_blocked", normalized_url=None, raw={"agents": ["GPTBot"]})
+    seed_crawl_issue(db, client_a, crawl, "ai_crawlers_blocked", normalized_url=None, raw={"agents": ["OAI-SearchBot"]})
     seed_llm_run(
         db,
         client_a,
@@ -370,7 +370,7 @@ def test_f2_t2_ai_crawler_blocked_and_unpaired_prompts_routing(client, db, clien
     assert all(isinstance(url, str) and url.strip() for url in by_page)
 
     sw_geo_keys = {i["key"] for i in data["site_wide"] if i["source"] == "geo"}
-    assert {"citation", "depth", "attribution", "graph"}.intersection(sw_geo_keys)
+    assert {"citation", "depth", "attribution", "graph"}.isdisjoint(sw_geo_keys)
 
 
 def test_f2_t2_client_isolation_and_rbac_enforcement(client, db, client_a, client_b, admin_user):

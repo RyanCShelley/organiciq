@@ -833,11 +833,16 @@ def for_month(
     payload = row.payload
     if "by_page" not in payload or "site_wide" not in payload:
         payload = {**payload, **_synthesize_by_page_from_payload(payload)}
-    # A technical grade cannot be compared with the retired AI-blended formula.
-    if prev is not None and prev.payload["geo"].get("version") != payload["geo"].get("version"):
-        prev = None
     changes = []
+    previous = None
     if prev is not None:
+        # Keep SEO history when the previous GEO score included AI responses.
+        same_geo = prev.payload["geo"].get("version") == payload["geo"].get("version")
+        previous = {
+            "month": prev.month, "crawl_date": prev.crawl_date.isoformat(),
+            "seo": prev.payload["seo"]["score"],
+            "geo": prev.payload["geo"]["score"] if same_geo else None,
+        }
         now_sets, was_sets = _issue_sets(payload), _issue_sets(prev.payload)
         labels = {c["key"]: c["label"] for c in payload["seo"]["checks"]}
         labels.update({f"geo:{x['key']}": f"GEO: {x['label']}" for x in payload["geo"]["signals"]})
@@ -845,6 +850,8 @@ def for_month(
         indexable = set(evidence.get("indexable", []))
         success = indexable | set(evidence.get("other_success", []))
         for key, urls in now_sets.items():
+            if key.startswith("geo:") and not same_geo:
+                continue
             if key not in was_sets:
                 continue  # a check that did not exist last month has nothing to compare with: every URL would read as new
             new = sorted(urls - was_sets[key])
@@ -867,6 +874,6 @@ def for_month(
     locked = over
     return {
         **{k: v for k, v in payload.items() if k != "_comparison"}, "month": month, "locked": locked, "crawl_date": row.crawl_date.isoformat(),
-        "previous": {"month": prev.month, "seo": prev.payload["seo"]["score"], "geo": prev.payload["geo"]["score"], "crawl_date": prev.crawl_date.isoformat()} if prev is not None else None,
+        "previous": previous,
         "changes": changes,
     }

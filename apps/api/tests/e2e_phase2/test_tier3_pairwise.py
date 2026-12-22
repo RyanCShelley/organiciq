@@ -307,7 +307,8 @@ def test_t3_r2_r3_site_health_by_page_and_unsung_hero_on_same_url(client, db, cl
     keys = {(i["source"], i["key"]) for i in page["issues"]}
     assert ("seo", "missing_descriptions") in keys
     assert ("seo", "schema") in keys
-    assert ("geo", "faq") in keys
+    assert ("geo", "faq") not in keys
+    assert ("geo", "schema") in keys and ("geo", "entity") in keys
     assert all(i["fix"].strip() for i in page["issues"])
 
     sv = client.get(

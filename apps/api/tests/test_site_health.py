@@ -410,8 +410,9 @@ def test_legacy_snapshots_upgrade_on_current_crawl_and_synthesize_by_page_when_l
     locked = sh.for_month(db, client_a, "2026-10", today=date(2026, 11, 5))
     assert locked["geo"]["score"] == 62 and "version" not in locked["geo"]
     oct_data = sh.for_month(db, client_a, "2026-10", today=date(2026, 10, 25))
-    assert oct_data["geo"]["version"] == 2 and oct_data["previous"] is None
-    assert oct_data is not None
+    assert oct_data["geo"]["version"] == 2
+    assert oct_data["previous"]["seo"] == 81 and oct_data["previous"]["geo"] is None
+    assert not any(c["key"].startswith("geo:") for c in oct_data["changes"])
     oct_keys = {c["key"] for c in oct_data["seo"]["checks"]}
     assert {"missing_titles", "duplicate_titles", "missing_descriptions", "duplicate_descriptions"} <= oct_keys
     assert "titles" not in oct_keys and "descriptions" not in oct_keys

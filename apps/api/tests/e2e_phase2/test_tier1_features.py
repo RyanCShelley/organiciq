@@ -204,7 +204,10 @@ def test_f1_t1_seo_check_weights_sum_to_100_and_match_contract(client, db, clien
     assert actual_weights == expected_weights
     assert sum(actual_weights.values()) == 100
     assert data["weights"]["seo"] == expected_weights
-    assert all(c["score"] == 100 for c in checks)
+    assert all(c["score"] == 100 for c in checks if c["key"] != "links")
+    links = next(c for c in checks if c["key"] == "links")
+    assert links["score"] is None and not links["measured"] and links["total"] == 0
+    assert data["seo"]["measured_weight"] == 85
     assert data["seo"]["score"] == 100
     assert data["seo"]["grade"] == "A+"
 
@@ -276,7 +279,7 @@ def test_f1_t1_previous_month_comparison_and_changes_preserved(client, db, clien
     data = resp.json()["data"]
     assert data["previous"]["month"] == prev_month
     assert data["previous"]["seo"] == 80
-    assert data["previous"]["geo"] == 75
+    assert data["previous"]["geo"] is None  # The previous grade used the blended formula.
     assert isinstance(data["seo"]["score"], int)
     assert isinstance(data["seo"]["grade"], str) and data["seo"]["grade"]
     assert isinstance(data["geo"]["score"], int)
@@ -400,7 +403,7 @@ def test_f2_t1_broken_internal_links_attributed_to_from_url_not_to_url(client, d
 
 def test_f2_t1_site_files_and_null_url_geo_items_routed_to_site_wide(client, db, client_a):
     crawl = date.today()
-    # Deliberately omit /about and /contact to trigger url=None entity issues
+    # Omit organization markup to trigger site-wide identity findings
     seed_crawl_page(db, client_a, BASE, "/", crawl, title="Home", desc="Home desc")
     seed_crawl_page(db, client_a, BASE, "/products", crawl, title="Products", desc="Products desc")
     seed_crawl_issue(db, client_a, crawl, "sitemap_missing")
@@ -430,20 +433,19 @@ def test_f2_t1_site_files_and_null_url_geo_items_routed_to_site_wide(client, db,
     sw_keys = {(i["source"], i["key"]) for i in site_wide}
     assert ("seo", "site_files") in sw_keys
     assert ("geo", "entity") in sw_keys
-    assert ("geo", "graph") in sw_keys
+    assert ("geo", "graph") not in sw_keys
 
 
 def test_f2_t1_clean_pages_omitted_from_by_page(client, db, client_a):
     crawl = date.today()
-    org_json = '{"@type":"Organization","telephone":"555-0100","address":{"streetAddress":"1 Main St"}}'
     for path, title, desc in (
         ("/clean", "Clean Page", "Clean description"),
         ("/about", "About Page", "About description"),
         ("/contact", "Contact Page", "Contact description"),
     ):
         seed_crawl_page(db, client_a, BASE, path, crawl, title=title, desc=desc)
-        seed_schema(db, client_a, BASE, path, crawl, kind="Organization", raw_text=org_json)
-        seed_schema(db, client_a, BASE, path, crawl, kind="FAQPage")
+        seed_schema(db, client_a, BASE, path, crawl, kind="Organization", syntax="microdata")
+        seed_schema(db, client_a, BASE, path, crawl, kind="WebPage", syntax="microdata")
     seed_crawl_page(db, client_a, BASE, "/broken", crawl, status=404, title="", desc="")
     db.commit()
 

@@ -19,6 +19,6 @@ The selected month's AI performance comes from completed LLM checker runs. It us
 
 ## Interpreting changes
 
-Archived blended grades retain their original definition. Comparisons across formula versions are suppressed. A fresh crawl is needed for original-case URLs, content parameters, per-path permissions and complete coverage counts. Previous crawls only checked the starting URL for search access.
+Archived blended grades retain their original definition. When the GEO formula changes, the SEO comparison stays available and the GEO comparison is omitted. A fresh crawl is needed for original-case URLs, content parameters, per-path permissions and complete coverage counts. Previous crawls only checked the starting URL for search access.
 
 Compare crawlers on a fixed URL list before comparing discovery. Align user agents, rendering, scope, sitemaps and limits. Compare HTTP responses and source HTML first, then inspect JavaScript-rendered differences separately. An untested link does not count as healthy or broken. A missing URL alone cannot establish that a finding was fixed.
