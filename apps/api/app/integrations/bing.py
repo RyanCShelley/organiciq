@@ -60,7 +60,9 @@ def query_stats(api_key: str, site_url: str) -> list[dict]:
         raise BingError("Bing Webmaster sent something that was not JSON.") from exc
 
     def position(value) -> float | None:
-        return None if value is None or float(value) < 0 else float(value)
+        # Bing sends 0 when the site didn't rank for the query: that's "not
+        # ranking" (None), never a position to average in.
+        return None if value is None or float(value) <= 0 else float(value)
 
     out = []
     for row in rows:

@@ -38,6 +38,14 @@ def test_bing_rows_are_read_and_no_click_position_becomes_none(monkeypatch):
     assert rows[0]["avg_click_position"] == 2.0 and rows[1]["avg_click_position"] is None
 
 
+def test_a_bing_position_of_zero_is_not_ranking(monkeypatch):
+    """Bing sends 0 when the site didn't rank: that's None, never a position of 0 to average in."""
+    body = {"d": [{"Date": "/Date(1770336000000)/", "Query": "sun hat", "Impressions": 4, "Clicks": 0, "AvgImpressionPosition": 0, "AvgClickPosition": 0}]}
+    monkeypatch.setattr(bing.httpx, "get", lambda *a, **k: httpx.Response(200, json=body, request=httpx.Request("GET", "https://x")))
+    rows = bing.query_stats("key", "https://site/")
+    assert rows[0]["avg_impression_position"] is None and rows[0]["avg_click_position"] is None
+
+
 def test_a_refused_bing_key_is_an_error_not_an_empty_list(monkeypatch):
     monkeypatch.setattr(bing.httpx, "get", lambda *a, **k: httpx.Response(401, request=httpx.Request("GET", "https://x")))
     with pytest.raises(bing.BingError, match="refused"):

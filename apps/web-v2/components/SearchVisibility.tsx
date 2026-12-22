@@ -1124,10 +1124,11 @@ export function SearchVisibility({
                     delta: posDelta,
                   },
                   {
-                    label: "Clicks",
-                    value: hasGsc || data.sources.has_bing ? (wClicksGoogle + wClicksBing).toLocaleString("en-US") : "—",
+                    // Never added together: Search Console clicks are the figure, Bing's are shown beside them on their own.
+                    label: "Search Console clicks",
+                    value: hasGsc ? wClicksGoogle.toLocaleString("en-US") : "—",
                     delta: {
-                      text: `${wClicksGoogle.toLocaleString("en-US")} Google · ${wClicksBing.toLocaleString("en-US")} Bing`,
+                      text: data.sources.has_bing ? `Bing ${wClicksBing.toLocaleString("en-US")} clicks` : "Bing not connected",
                       color: "#7a838c",
                     },
                   },

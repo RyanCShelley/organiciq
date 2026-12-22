@@ -794,3 +794,28 @@ def _llm_run(db, client_id, day, answers):
         db.add(LlmResponse(run_id=run.id, client_id=client_id, query_text=query, platform=platform, visibility_type=vis, brand_mentioned=vis in ("Mentioned", "Cited + Mentioned"), url_cited=cited, asked_by_name=named, competitors_mentioned=[]))
     db.flush()
     return run
+
+
+def test_dashboard_search_goals_are_search_console_only_with_bing_beside(db, client_a):
+    """The impressions and clicks goals are Search Console goals: Bing is reported beside them, never added in."""
+    from app.models.bing_stats import FactBingQueryStat
+
+    start, end = date(2026, 6, 1), date(2026, 6, 30)
+    client_a.baseline_as_of = date(2026, 6, 1)
+    client_a.baseline_projection_json = {
+        "baseline_as_of": "2026-06-01",
+        "checkpoints": [{"month": 0, "monthly_leads": 10}, {"month": 3, "monthly_leads": 20, "monthly_gsc_impressions": 3000, "monthly_gsc_clicks": 300}],
+    }
+    _watermark(db, client_a.id, "gsc_pages", end)
+    db.add(FactGscDaily(client_id=client_a.id, gsc_site_url="sc-domain:example.com", date=date(2026, 6, 10),
+                        clicks=Decimal("30"), impressions=Decimal("1500"), ctr=Decimal("0.02"), average_position=Decimal("5")))
+    db.add(FactBingQueryStat(client_id=client_a.id, week_start=date(2026, 6, 8), query="q", query_key="q", impressions=900, clicks=90))
+    db.commit()
+
+    payload = build_dashboard(db, client_a, start, end)
+    vis, traffic = payload["visibility"], payload["traffic"]
+    assert vis["impressions_goal_source"] == "search_console" and traffic["clicks_goal_source"] == "search_console"
+    assert (vis["bing_impressions"], traffic["bing_clicks"]) == (900, 90)
+    # Google's 1,500 impressions and 30 clicks against the goals, not 2,400 and 120 with Bing's added in.
+    assert round(vis["impressions_goal_progress_pct"], 1) == round(1500 / vis["period_impressions_goal"] * 100, 1)
+    assert round(traffic["clicks_goal_progress_pct"], 1) == round(30 / traffic["period_clicks_goal"] * 100, 1)

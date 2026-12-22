@@ -90,26 +90,31 @@ def _bing_pillar(db: Session, client_id: Any, start_30d: date, start_90d: date, 
         )
         .all()
     )
-    c30 = i30 = pw30 = 0.0
-    c90 = i90 = pw90 = 0.0
+    c30 = i30 = pw30 = pi30 = 0.0
+    c90 = i90 = pw90 = pi90 = 0.0
     for row in rows:
         clicks = float(row.clicks or 0)
         impr = float(row.impressions or 0)
-        pos = float(row.avg_impression_position) if row.avg_impression_position is not None else None
+        # A position of 0 (or none) means Bing didn't rank it: left out of the
+        # average, and its impressions left out of the average's denominator.
+        raw_pos = row.avg_impression_position
+        pos = float(raw_pos) if raw_pos is not None and float(raw_pos) > 0 else None
         c90 += clicks
         i90 += impr
         if pos is not None:
             pw90 += pos * impr
+            pi90 += impr
         if row.week_start >= start_30d:
             c30 += clicks
             i30 += impr
             if pos is not None:
                 pw30 += pos * impr
+                pi30 += impr
     return {
         "clicks": _pair(c30, c90),
         "impressions": _pair(i30, i90),
-        "avg_position_30d": _weighted_avg(pw30, i30),
-        "avg_position_90d": _weighted_avg(pw90, i90),
+        "avg_position_30d": _weighted_avg(pw30, pi30),
+        "avg_position_90d": _weighted_avg(pw90, pi90),
     }
 
 

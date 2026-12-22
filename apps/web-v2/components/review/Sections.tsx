@@ -174,7 +174,7 @@ export function VisibilityCards({ review, cards }: { review: Review; cards: Scor
           note="Watchlist terms with at least one Google impression this month"
           facts={[
             ["Impressions", num(v.impressions.current)],
-            ...(v.impressions_goal ? ([["Impressions goal", `${v.impressions_goal_progress_pct != null ? `${Math.round(v.impressions_goal_progress_pct)}% of ` : ""}${num(v.impressions_goal)}`]] as [string, ReactNode][]) : []),
+            ...(v.impressions_goal ? ([["Search Console impressions goal", `${v.impressions_goal_progress_pct != null ? `${Math.round(v.impressions_goal_progress_pct)}% of ` : ""}${num(v.impressions_goal)}`]] as [string, ReactNode][]) : []),
             ["Clicks from these terms", num(vis.summary.google_clicks)],
             ["On page one", `${num(v.page_one)} ${v.page_one === 1 ? "term" : "terms"}`],
           ]}
@@ -300,7 +300,7 @@ export function TrafficCards({ review, cards }: { review: Review; cards: Scoreca
         note="Visits that came from search engines"
         facts={[
           ...(mix.ai_referral ? ([["AI referrals", <>{num(mix.ai_referral.sessions)}<Delta key="d" pct={mix.ai_referral.change_pct} /></>]] as [string, ReactNode][]) : []),
-          ...(review.has_search_data ? ([["Search Console clicks", <>{num(review.search.clicks.current)}<Delta key="d" pct={pair(review.search.clicks)} />{t.clicks_goal ? <span className="ml-1.5 text-xs text-[var(--text-tertiary)]">/ {num(t.clicks_goal)}</span> : null}</>]] as [string, ReactNode][]) : []),
+          ...(review.has_search_data ? ([["Search Console clicks", <>{num(review.search.clicks.current)}<Delta key="d" pct={pair(review.search.clicks)} />{t.clicks_goal ? <span className="ml-1.5 text-xs text-[var(--text-tertiary)]">/ {num(t.clicks_goal)} Search Console clicks goal</span> : null}</>]] as [string, ReactNode][]) : []),
         ]}
       />
       <StatCard label="Other channels" source="GA4" value="" note="Sessions this month" facts={others.map((c) => [c.label, <>{num(c.sessions)}<Delta key="d" pct={c.change_pct} /></>] as [string, ReactNode])} />

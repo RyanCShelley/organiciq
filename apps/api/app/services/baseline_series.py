@@ -867,6 +867,7 @@ def build_result(
     monthly_gsc_impressions = None
     monthly_gsc_clicks = None
     ai_visibility_pct = None
+    bing_reference = None
     try:
         from app.services import baseline_pillars
 
@@ -876,15 +877,17 @@ def build_result(
         vis = snap.get("visibility") or {}
         gsc = vis.get("gsc") or {}
         bing = vis.get("bing") or {}
+        # Search Console only: Google and Bing are never added together. The
+        # visibility goals this projects are Search Console goals; Bing is kept
+        # beside them as its own reference.
         gsc_impr = (gsc.get("impressions") or {}).get("avg_30d") or 0.0
-        bing_impr = (bing.get("impressions") or {}).get("avg_30d") or 0.0
-        combined_impr = round(float(gsc_impr) + float(bing_impr), 2)
-        monthly_gsc_impressions = combined_impr if combined_impr > 0 else None
-
+        monthly_gsc_impressions = round(float(gsc_impr), 2) if gsc_impr else None
         gsc_clicks = (gsc.get("clicks") or {}).get("avg_30d") or 0.0
-        bing_clicks = (bing.get("clicks") or {}).get("avg_30d") or 0.0
-        combined_clicks = round(float(gsc_clicks) + float(bing_clicks), 2)
-        monthly_gsc_clicks = combined_clicks if combined_clicks > 0 else None
+        monthly_gsc_clicks = round(float(gsc_clicks), 2) if gsc_clicks else None
+        bing_reference = {
+            "monthly_impressions": (bing.get("impressions") or {}).get("avg_30d"),
+            "monthly_clicks": (bing.get("clicks") or {}).get("avg_30d"),
+        }
 
         ai_visibility_pct = (vis.get("llm") or {}).get("visibility_rate_pct")
     except Exception:
@@ -901,6 +904,8 @@ def build_result(
         ai_visibility_pct=ai_visibility_pct,
     )
     result["source"] = {"type": "ga4", "lead_events": info["lead_events"], "notes": info["notes"]}
+    # Bing on its own, for reference only: it never feeds the Search Console goals.
+    result["bing_reference"] = bing_reference
     return result
 
 

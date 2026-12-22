@@ -28,7 +28,7 @@ def test_the_headline_is_shaped_for_a_client_with_sources_and_plain_notes():
     sections = {s["key"]: s for s in out["sections"]}
     assert [s["label"] for s in out["sections"]] == ["Visibility", "Traffic", "Leads"]
     labels = [m["label"] for m in sections["visibility"]["metrics"]]
-    assert labels == ["Search impressions", "Search clicks", "Average position in Google (Search Console)", "Tracked terms showing in Google", "AI answers that name you", "AI answers that link to you"]
+    assert labels == ["Search Console impressions", "Search Console clicks", "Average position in Google (Search Console)", "Tracked terms showing in Google", "AI answers that name you", "AI answers that link to you"]
     assert all(m["source"] for s in out["sections"] for m in s["metrics"])
     pos = next(m for m in sections["visibility"]["metrics"] if m["label"] == "Average position in Google (Search Console)")
     assert pos["lower_is_better"] is True

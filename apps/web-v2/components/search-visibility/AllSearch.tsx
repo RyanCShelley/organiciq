@@ -337,8 +337,11 @@ export function AllSearch({
               ? `${num(unlisted)} of the clicks came from searches Google does not list, so Brand and Non-brand add up to less than the Google line. `
               : ""}
             {hasBing
-              ? `Bing: Bing Webmaster reports by the week, so its figures cover ${short(all.bing.from)} to ${short(all.bing.to)}.`
+              ? `Bing: Bing Webmaster reports by the week, so its figures cover ${short(all.bing.from)} to ${short(all.bing.to)}. `
               : "Bing: no Bing Webmaster data."}
+            {hasBing && hasGsc && g.site_totals
+              ? `Bing has no site total, so its clicks and impressions are added up from the searches it lists, while Google's are the site's totals: not the same basis. On Bing's basis Google had ${num(g.now.listed_clicks ?? g.now.clicks)} clicks and ${num(g.now.listed_impressions ?? g.now.impressions)} impressions.`
+              : ""}
           </p>
           <p>
             A term counts as on page one only with 10 or more impressions behind its position. Brand searches contain{" "}
