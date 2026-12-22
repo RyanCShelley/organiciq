@@ -19,6 +19,7 @@ from app.services.lead_exclusions import not_excluded
 from app.models.ga4 import FactGa4Event, FactGa4Traffic, OrganicChannel
 from app.models.seranking import FactSerRanking
 from app.services.monthly_review import parse_month, pct_change, previous_month
+from app.services.rank_engine import describe as describe_engine, on_primary
 
 #: A move under this many percent is "flat".
 FLAT_PCT = 5.0
@@ -110,7 +111,7 @@ def rank_check(db: Session, client: Client, month: str) -> dict[str, Any] | None
     first, last = _period(month)
     rows = (
         db.query(FactSerRanking.site_engine_id, FactSerRanking.keyword_id, FactSerRanking.keyword, FactSerRanking.date, FactSerRanking.position)
-        .filter(FactSerRanking.client_id == client.id, FactSerRanking.date >= first, FactSerRanking.date <= last)
+        .filter(FactSerRanking.client_id == client.id, on_primary(db, client.id, FactSerRanking.site_engine_id), FactSerRanking.date >= first, FactSerRanking.date <= last)
         .order_by(FactSerRanking.date)
         .all()
     )
@@ -135,6 +136,7 @@ def rank_check(db: Session, client: Client, month: str) -> dict[str, Any] | None
         "checked_on": checked_on.isoformat(), "tracked": len(series), "ranked": len(ranked), "top10": sum(1 for pos, _ in ranked if pos <= 10),
         "best": {"keyword": best[1], "position": round(best[0])} if best else None,
         "biggest_drop": {"keyword": worst[1], "from": round(worst[2]), "to": round(worst[3])} if worst else None,
+        "engine": describe_engine(db, client.id),
     }
 
 

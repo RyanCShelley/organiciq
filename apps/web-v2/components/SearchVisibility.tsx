@@ -1572,6 +1572,7 @@ export function SearchVisibility({
                     })()}
                     <div className="text-xs text-[#7a838c]">
                       {data.sources.ser_to ? `Checked ${shortDate(data.sources.ser_to)}` : "Not tracked"}
+                      {data.rank_engine ? ` · ${data.rank_engine.name ?? `engine ${data.rank_engine.site_engine_id}`}` : ""}
                     </div>
                   </div>
                 </div>

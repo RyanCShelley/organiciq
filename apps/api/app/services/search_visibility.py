@@ -31,6 +31,7 @@ from app.services.page_signals import (
     rival_core_vocab_from_pages,
 )
 from app.services.review_visibility import MIN_IMPRESSIONS_FOR_POSITION, _bing, _google, key_of
+from app.services.rank_engine import describe as describe_engine, on_primary
 
 #: Sources further apart than this many positions are said to disagree.
 DISAGREE_BY = 5
@@ -107,14 +108,14 @@ def watchlist_terms(db: Session, client: Client, bucket_id: str | None = None) -
 
 def _ser(db: Session, client: Client, keys: list[str], start: date, end: date) -> dict[str, dict]:
     """SE Ranking's position for each tracked keyword on the first and last day it checked in the range."""
-    days = [d for (d,) in db.query(FactSerRanking.date).filter(FactSerRanking.client_id == client.id, FactSerRanking.date >= start, FactSerRanking.date <= end).distinct().order_by(FactSerRanking.date)]
+    days = [d for (d,) in db.query(FactSerRanking.date).filter(FactSerRanking.client_id == client.id, on_primary(db, client.id, FactSerRanking.site_engine_id), FactSerRanking.date >= start, FactSerRanking.date <= end).distinct().order_by(FactSerRanking.date)]
     if not days:
         return {}
     first, last = days[0], days[-1]
     q = func.lower(func.trim(FactSerRanking.keyword))
     out: dict[str, dict] = {}
     for k, day, pos, vol, url in db.query(q, FactSerRanking.date, FactSerRanking.position, FactSerRanking.volume, FactSerRanking.ranking_url).filter(
-        FactSerRanking.client_id == client.id, FactSerRanking.date.in_([first, last]), q.in_(keys)
+        FactSerRanking.client_id == client.id, on_primary(db, client.id, FactSerRanking.site_engine_id), FactSerRanking.date.in_([first, last]), q.in_(keys)
     ):
         item = out.setdefault(key_of(k), {"start": None, "end": None, "volume": None, "url": None, "from": first.isoformat(), "to": last.isoformat()})
         p = float(pos) if pos else None  # 0 or missing: not ranking
@@ -797,6 +798,7 @@ def build(db: Session, client: Client, start: date, end: date, bucket_id: str | 
         "from": start.isoformat(), "to": end.isoformat(),
         "buckets": [{"id": str(b.id), "name": b.name} for b in db.query(WatchlistBucket).filter(WatchlistBucket.client_id == client.id).order_by(WatchlistBucket.sort_order)],
         "terms_total": len(terms),
+        "rank_engine": describe_engine(db, client.id),
         "now": totals(google), "before": totals(google_before),
         "bing_now": totals(bing),
         "bing_before": totals(bing_before),

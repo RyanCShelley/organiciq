@@ -120,6 +120,16 @@ def list_search_engines(api_key: str, site_id: str | int) -> list[dict[str, Any]
     return []
 
 
+def list_system_search_engines(api_key: str) -> list[dict[str, Any]]:
+    """SE Ranking's catalogue of search engines: `{id, name, regionid}`, e.g. `{"id": "200", "name": "Google USA"}`."""
+    data = _request(api_key=api_key, method="GET", path="/project-management/system/search-engines")
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        return list(data.get("search_engines") or data.get("data") or [])
+    return []
+
+
 def list_keywords(api_key: str, site_id: str | int, site_engine_id: str | int | None = None) -> list[dict[str, Any]]:
     params: dict[str, Any] = {"site_id": site_id}
     if site_engine_id is not None:

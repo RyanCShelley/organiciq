@@ -38,6 +38,7 @@ from app.models.ga4 import FactGa4Event, FactGa4Traffic
 from app.models.gsc import FactGscPage, FactGscQueryPage
 from app.models.seranking import FactSerRanking
 from app.services.triage_signals import MANAGED_CHANNELS
+from app.services.rank_engine import on_primary
 
 logger = logging.getLogger("organiciq.results")
 
@@ -142,6 +143,7 @@ def _term_position(
         db.query(FactSerRanking.position, FactSerRanking.date)
         .filter(
             FactSerRanking.client_id == client_id,
+            on_primary(db, client_id, FactSerRanking.site_engine_id),
             func.lower(FactSerRanking.keyword) == term.strip().lower(),
             FactSerRanking.date <= as_of,
             FactSerRanking.position.isnot(None),

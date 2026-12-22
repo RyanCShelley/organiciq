@@ -14,6 +14,7 @@ from app.services.lead_exclusions import not_excluded
 from app.services.watchlist import automatic_focus as read
 from app.models.decision import DecisionThreshold
 from app.decisions.ctr_curve import ai_overview_curve
+from app.services.rank_engine import on_primary
 
 
 def lead_rate_target(db, client_id, *, basis="session"):
@@ -41,14 +42,15 @@ def session_totals(db, client_id, start, end):
 def keyword_readings(db, client_id, end):
     """Newest dated observation per term, never a later snapshot in a past run."""
     tracked = {}
+    # One engine: rows from several engines would overwrite each other here (rank_engine).
     for row in db.query(FactSerRanking).filter(FactSerRanking.client_id == client_id,
-            FactSerRanking.date <= end).order_by(FactSerRanking.date.desc()):
+            FactSerRanking.date <= end, on_primary(db, client_id, FactSerRanking.site_engine_id)).order_by(FactSerRanking.date.desc()):
         tracked.setdefault((row.keyword or "").strip().lower(), {
             "position": float(row.position) if row.position is not None else None,
             "ranking_url": row.ranking_url, "observed_on": row.date.isoformat(), "engine": row.site_engine_id,
             "visibility": float(row.visibility) if row.visibility is not None else None})
     for row in db.query(FactSerKeyword).filter(FactSerKeyword.client_id == client_id,
-            FactSerKeyword.checked_at <= end):
+            FactSerKeyword.checked_at <= end, on_primary(db, client_id, FactSerKeyword.site_engine_id)):
         key = (row.keyword or "").strip().lower()
         if key not in tracked or row.checked_at.isoformat() > tracked[key]["observed_on"]:
             tracked[key] = {"position": float(row.current_position) if row.current_position is not None else None,

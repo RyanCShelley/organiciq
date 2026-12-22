@@ -21,6 +21,7 @@ from app.services.lead_exclusions import not_excluded
 from app.models.ga4 import FactGa4Event, FactGa4Traffic
 from app.models.seranking import FactSerRanking
 from app.services.dashboard import CHANNEL_LABELS
+from app.services.rank_engine import on_primary
 
 PAGES_SHOWN = 25
 KEYWORDS_SHOWN = 40
@@ -257,13 +258,13 @@ def _coverage(positions: list[float | None]) -> dict[str, int]:
 
 def keyword_movement(db: Session, client: Client, start: date, end: date) -> dict[str, Any]:
     """Each tracked keyword's position on the first and last tracked day of the range. A position of 0 means not ranking."""
-    days = [d for (d,) in db.query(FactSerRanking.date).filter(FactSerRanking.client_id == client.id, FactSerRanking.date >= start, FactSerRanking.date <= end).distinct().order_by(FactSerRanking.date)]
+    days = [d for (d,) in db.query(FactSerRanking.date).filter(FactSerRanking.client_id == client.id, on_primary(db, client.id, FactSerRanking.site_engine_id), FactSerRanking.date >= start, FactSerRanking.date <= end).distinct().order_by(FactSerRanking.date)]
     if not days:
         return {"from": None, "to": None, "coverage": None, "keywords": []}
     first, last = days[0], days[-1]
     rows = (
         db.query(FactSerRanking.keyword, FactSerRanking.date, FactSerRanking.position, FactSerRanking.volume, FactSerRanking.ranking_url)
-        .filter(FactSerRanking.client_id == client.id, FactSerRanking.date.in_([first, last]))
+        .filter(FactSerRanking.client_id == client.id, on_primary(db, client.id, FactSerRanking.site_engine_id), FactSerRanking.date.in_([first, last]))
         .all()
     )
     by: dict[str, dict[str, Any]] = {}

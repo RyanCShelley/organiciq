@@ -6,6 +6,7 @@ from typing import Any
 from urllib.parse import urlparse
 from uuid import UUID
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.settings import get_settings
@@ -236,6 +237,36 @@ def _flatten_positions(payload: Any, default_engine_id: str | None) -> list[dict
     return rows
 
 
+def _record_site_engines(db: Session, client_id, api_key: str, engines: list[dict[str, Any]]) -> None:
+    """Keep each tracked engine's name, so rank readings can use one engine per client and say which (rank_engine)."""
+    if not engines:
+        return
+    try:
+        catalogue = {_as_str(e.get("id")): _as_str(e.get("name")) for e in ser_client.list_system_search_engines(api_key) if isinstance(e, dict)}
+    except Exception:  # noqa: BLE001 — names are a label; never fail the ranking sync over them
+        catalogue = {}
+    from sqlalchemy.dialects.postgresql import insert
+
+    from app.models.seranking import SerSiteEngine
+
+    for eng in engines:
+        if not isinstance(eng, dict):
+            continue
+        eid = _as_str(eng.get("site_engine_id") or eng.get("id"))
+        if not eid:
+            continue
+        search_engine_id = _as_str(eng.get("search_engine_id"))
+        values = {
+            "search_engine_id": search_engine_id or None,
+            "name": catalogue.get(search_engine_id or "") or _as_str(eng.get("name")) or None,
+            "region_name": _as_str(eng.get("region_name")) or None,
+            "keyword_count": _as_int(eng.get("keyword_count")),
+            "raw": eng,
+        }
+        stmt = insert(SerSiteEngine).values(client_id=client_id, site_engine_id=eid, **values)
+        db.execute(stmt.on_conflict_do_update(constraint="uq_ser_site_engines_grain", set_={**values, "updated_at": func.now()}))
+
+
 def fetch_seranking_search(db: Session, job: SyncJob) -> tuple[int, int, int, int]:
     integration = _load_integration(db, job.client_id)
     api_key = _api_key()
@@ -243,6 +274,7 @@ def fetch_seranking_search(db: Session, job: SyncJob) -> tuple[int, int, int, in
 
     engines = ser_client.list_search_engines(api_key, site_id)
     engine_ids = _engine_ids(engines) or [""]
+    _record_site_engines(db, job.client_id, api_key, engines)
 
     groups = ser_client.list_keyword_groups(api_key, site_id)
     group_names = {

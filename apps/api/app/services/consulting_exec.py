@@ -25,6 +25,7 @@ from app.services import consulting_performance as cp
 from app.services import consulting_site_health
 from app.services import monthly_review, review_visibility
 from app.services.schema_pages import key_of
+from app.services.rank_engine import on_primary
 
 #: A topic reads green, amber or red. Google: the share of the topic's search demand where a tracked keyword is in the top 10. AI: the share of answers that name the brand.
 GOOGLE_GREEN, GOOGLE_AMBER = 3.0, 0.5
@@ -63,7 +64,7 @@ def _competitor_visibility(db: Session, client: Client, month: str) -> dict[str,
     history to compare against: a competitor shows its current level only.
     """
     _, b = cp._month_bounds(month)
-    rows = db.query(FactSerCompetitor).filter(FactSerCompetitor.client_id == client.id, FactSerCompetitor.metric_date <= b, FactSerCompetitor.visibility.isnot(None)).order_by(FactSerCompetitor.metric_date.desc(), FactSerCompetitor.updated_at.desc()).all()
+    rows = db.query(FactSerCompetitor).filter(FactSerCompetitor.client_id == client.id, on_primary(db, client.id, FactSerCompetitor.site_engine_id), FactSerCompetitor.metric_date <= b, FactSerCompetitor.visibility.isnot(None)).order_by(FactSerCompetitor.metric_date.desc(), FactSerCompetitor.updated_at.desc()).all()
     out: dict[str, dict[str, Any]] = {}
     for r in rows:
         out.setdefault(r.competitor_id, {"name": (r.name or r.url or r.competitor_id), "visibility": float(r.visibility)})
@@ -83,10 +84,10 @@ def _vendor_shares(rows: list[Any], brand: str) -> list[dict[str, Any]]:
 
 def _topic_rows(db: Session, client: Client, month: str, llm_rows: list[Any], brand: str) -> list[dict[str, Any]]:
     a, b = cp._month_bounds(month)
-    last_day = db.query(func.max(FactSerRanking.date)).filter(FactSerRanking.client_id == client.id, FactSerRanking.date >= a, FactSerRanking.date <= b).scalar()
+    last_day = db.query(func.max(FactSerRanking.date)).filter(FactSerRanking.client_id == client.id, on_primary(db, client.id, FactSerRanking.site_engine_id), FactSerRanking.date >= a, FactSerRanking.date <= b).scalar()
     positions: dict[str, tuple[float, float | None]] = {}
     if last_day is not None:
-        for kw, pos, vol in db.query(FactSerRanking.keyword, FactSerRanking.position, FactSerRanking.volume).filter(FactSerRanking.client_id == client.id, FactSerRanking.date == last_day):
+        for kw, pos, vol in db.query(FactSerRanking.keyword, FactSerRanking.position, FactSerRanking.volume).filter(FactSerRanking.client_id == client.id, on_primary(db, client.id, FactSerRanking.site_engine_id), FactSerRanking.date == last_day):
             positions[key_of(kw)] = (float(pos or 0), float(vol) if vol is not None else None)
     bkeys = brand_keys(client)
     ya_a, ya_b = cp._month_bounds(cp._shift(month, -12))
