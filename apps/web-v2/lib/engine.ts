@@ -483,6 +483,9 @@ export type LeadRow = {
   page: string;
   sessions: number;
   conversions: number;
+  /** Organic visits that landed here and produced at least one lead (GA4 counts a visit once). */
+  lead_sessions: number;
+  /** lead_sessions ÷ sessions, as a percentage: the app's one lead rate. */
   conversion_rate: number;
   engagement_rate: number;
   missed_conversions: number;
@@ -496,6 +499,7 @@ export type LeadsPageRow = {
   page: string;
   sessions: number;
   conversions: number;
+  lead_sessions: number;
   conversion_rate: number;
   engagement_rate: number;
   missed_conversions: number;
@@ -508,6 +512,8 @@ export type LeadsCandidates = {
   noun: { plural: string; singular: string };
   conversion_events: string[];
   needs?: "conversions";
+  /** Why visits with a lead could not be measured; no rates are shown then. */
+  unavailable?: string;
   scope?: string;
   bucket?: { id: string; name: string } | null;
   site?: { qualifying_pages: number; median_conversion_rate: number | null; median_engagement_rate: number | null; organic_sessions: number };

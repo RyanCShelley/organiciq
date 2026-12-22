@@ -362,6 +362,18 @@ export function LeadsList({
     );
   }
 
+  if (data.unavailable) {
+    return (
+      <div className="rounded-xl border border-dashed border-[oklch(0.88_0.08_85)] bg-white p-5 text-sm text-[#4a5560]">
+        <h2 className="font-[var(--font-heading)] font-bold text-[oklch(0.42_0.1_65)]">Lead rates by page are not available right now</h2>
+        <p className="mt-1">
+          Each page&apos;s rate is the share of its organic visits with a {data.noun.singular}, and Google Analytics has to measure that.{" "}
+          {data.unavailable}
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="rounded-xl border border-[#ececec] bg-white p-5">
       <div className="flex flex-wrap items-end justify-between gap-4">
@@ -406,7 +418,7 @@ export function LeadsList({
       {!collapsed && data.site ? (
         <>
           <p className="mt-3 text-sm text-[#4a5560]">
-            The site&apos;s own norm, from {data.site.qualifying_pages} pages with 50+ organic sessions: {data.site.median_conversion_rate ?? "–"}% convert and{" "}
+            The site&apos;s own norm, from {data.site.qualifying_pages} pages with 50+ organic sessions: {data.site.median_conversion_rate ?? "–"}% of visits produce a {data.noun.singular} and{" "}
             {data.site.median_engagement_rate ?? "–"}% engage. A page is compared with these, not with an outside benchmark.
           </p>
           {data.candidates.length === 0 ? (
@@ -452,7 +464,7 @@ export function LeadsList({
                           <td className="px-3 py-2.5 text-right tabular-nums text-[#171a22]">{num(c.sessions)}</td>
                           <td className="px-3 py-2.5 text-right tabular-nums text-[#171a22]">
                             {num(c.conversions)}
-                            <div className={`text-xs ${c.worst_conversion ? "text-[oklch(0.48_0.17_25)]" : "text-[#7a838c]"}`}>{c.conversion_rate}%</div>
+                            <div className={`text-xs ${c.worst_conversion ? "text-[oklch(0.48_0.17_25)]" : "text-[#7a838c]"}`}>{c.conversion_rate}% of visits</div>
                           </td>
                           <td className={`px-3 py-2.5 text-right tabular-nums ${c.worst_engagement ? "text-[oklch(0.48_0.17_25)]" : "text-[#171a22]"}`}>{c.engagement_rate}%</td>
                           <td className="px-3 py-2.5 text-right font-semibold tabular-nums text-[#0a0c0f]">{c.missed_conversions > 0 ? `+${num(c.missed_conversions, 1)}` : "–"}</td>
@@ -492,7 +504,7 @@ export function LeadsList({
               >
                 <option value="missed">Most missed {noun}</option>
                 <option value="sessions">Most sessions</option>
-                <option value="rate">Lowest conversion rate</option>
+                <option value="rate">Lowest lead rate</option>
               </select>
             </label>
           </div>
@@ -532,7 +544,7 @@ export function LeadsList({
                       <td className="px-3 py-2.5 text-right tabular-nums text-[#171a22]">{num(p.sessions)}</td>
                       <td className="px-3 py-2.5 text-right tabular-nums text-[#171a22]">
                         {num(p.conversions)}
-                        <div className="text-xs text-[#7a838c]">{p.conversion_rate}%</div>
+                        <div className="text-xs text-[#7a838c]">{p.conversion_rate}% of visits</div>
                       </td>
                       <td className="px-3 py-2.5 text-right tabular-nums text-[#171a22]">{p.engagement_rate}%</td>
                       <td className="px-3 py-2.5 text-right font-semibold tabular-nums text-[#0a0c0f]">{p.missed_conversions > 0 ? `+${num(p.missed_conversions, 1)}` : "–"}</td>

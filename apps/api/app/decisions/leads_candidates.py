@@ -7,11 +7,14 @@ From the plan, which tested this on 54 live sites:
   median, never with an outside benchmark.
 - Pages with 50+ organic sessions over the quarter qualify. They are ranked by **missed conversions**:
   sessions x (the site's median conversion rate - the page's rate).
+- A page's conversion rate is the app's one lead rate: organic visits that landed on the page and produced at
+  least one lead, divided by its organic visits. GA4 measures the visits with a lead (a visit with two form
+  fills counts once); the conversions column is the lead count, test leads excluded.
 - **Strong**: the page is in the worst quartile of its site on both conversion and engagement, with 100+
   sessions. Everything else that qualifies stays on the list as **possible**, with the reason.
 - Bounce rate is not shown: it is 100% minus engagement.
-- Conversions are the client's own conversion definitions (events marked as a lead, an order, or any
-  non-engagement type), never GA4's generic key-event flag. With none defined there is nothing to
+- Conversions are the app's one lead definition (lead_conversions.counted_events), never GA4's generic
+  key-event flag. With none defined there is nothing to
   measure, and the engine says so instead of guessing.
 
 Organic search sessions only, over the three months to the chosen month. For an ecommerce client a
@@ -30,9 +33,10 @@ from sqlalchemy.orm import Session
 
 from app.decisions.traffic_candidates import ORGANIC, add_months, bucket_pages, is_real_page
 from app.models.client import Client
-from app.models.config import ConversionDefinition
 from app.models.ga4 import FactGa4Event, FactGa4Traffic
 from app.models.watchlist import WatchlistBucket, WatchlistKeyword
+from app.services.lead_exclusions import not_excluded
+from app.services.lead_measurements import lead_sessions_by_page
 
 LIST_SIZE = 20
 PAGE_MIN_SESSIONS = 10.0
@@ -44,17 +48,10 @@ WORST_SHARE = 0.25
 
 
 def conversion_events(db: Session, client_id: UUID) -> list[str]:
-    """The events this client counts as a conversion: active, and not mere engagement."""
-    rows = (
-        db.query(ConversionDefinition.event_name)
-        .filter(
-            ConversionDefinition.client_id == client_id,
-            ConversionDefinition.active.is_(True),
-            ConversionDefinition.conversion_type != "engagement",
-        )
-        .all()
-    )
-    return sorted({r[0] for r in rows})
+    """The events this client counts as a lead (or an order): the app's one definition."""
+    from app.services.lead_conversions import counted_events
+
+    return sorted(set(counted_events(db, client_id)))
 
 
 def _worst_quarter(values: dict[str, float]) -> set[str]:
@@ -121,19 +118,39 @@ def build(db: Session, client: Client, month: str, bucket_id: UUID | None = None
             FactGa4Event.event_name.in_(events),
             FactGa4Event.date >= start,
             FactGa4Event.date <= end,
+            not_excluded(db, client.id),
         )
         .group_by(FactGa4Event.normalized_url)
         .all()
     }
+    measured = lead_sessions_by_page(db, client, start, end, ORGANIC)
+    if measured.get("status") != "measured":
+        return {
+            **base,
+            "scope": chosen.name if chosen else "the whole site",
+            "bucket": None if chosen is None else {"id": str(chosen.id), "name": chosen.name},
+            "unavailable": measured.get("reason") or "Visits with a lead could not be measured.",
+            "candidates": [],
+            "all_pages": [],
+            "all_pages_total": 0,
+            "counts": {"strong": 0, "possible": 0, "listed": 0, "found": 0},
+            "notes": [],
+        }
+    lead_visits = {u: float(n) for u, n in (measured.get("by_page") or {}).items()}
+
+    def visits_with_lead(url: str, sessions: float) -> float:
+        # Separate GA4 reports can disagree by a visit or two; a page never converts more visits than it had.
+        return min(lead_visits.get(url, 0.0), sessions)
 
     # The site's norm comes from every qualifying page, not only the ones in a chosen bucket.
     qualifying = {u: v for u, v in traffic.items() if v[0] >= PAGE_MIN_SESSIONS and is_real_page(u)}
     rows = {
         u: {
             "sessions": s,
-            "conv_rate": converted.get(u, 0.0) / s,
+            "conv_rate": visits_with_lead(u, s) / s,
             "engagement": eng / s,
             "conversions": converted.get(u, 0.0),
+            "lead_sessions": visits_with_lead(u, s),
         }
         for u, (s, eng) in qualifying.items()
     }
@@ -166,6 +183,7 @@ def build(db: Session, client: Client, month: str, bucket_id: UUID | None = None
                     "page": url,
                     "sessions": round(r["sessions"]),
                     "conversions": round(r["conversions"]),
+                    "lead_sessions": round(r["lead_sessions"]),
                     "conversion_rate": round(r["conv_rate"] * 100, 2),
                     "engagement_rate": round(r["engagement"] * 100, 1),
                     "missed_conversions": round(missed, 1),
@@ -180,12 +198,13 @@ def build(db: Session, client: Client, month: str, bucket_id: UUID | None = None
         if sessions < ALL_PAGES_MIN_SESSIONS or not is_real_page(url) or (scope is not None and url not in scope):
             continue
         conversions = converted.get(url, 0.0)
-        rate = conversions / sessions
+        rate = visits_with_lead(url, sessions) / sessions
         all_pages.append(
             {
                 "page": url,
                 "sessions": round(sessions),
                 "conversions": round(conversions),
+                "lead_sessions": round(visits_with_lead(url, sessions)),
                 "conversion_rate": round(rate * 100, 2),
                 "engagement_rate": round(engaged / sessions * 100, 1),
                 "missed_conversions": round(sessions * max(0.0, site_conv - rate), 1) if site_conv is not None else 0.0,
@@ -218,8 +237,8 @@ def build(db: Session, client: Client, month: str, bucket_id: UUID | None = None
         "all_pages_total": len(all_pages),
         "notes": [
             f"A page needs {int(PAGE_MIN_SESSIONS)}+ organic sessions over the three months to be listed. Each page is compared with this site's own median, never an outside benchmark.",
-            f"Missed {noun['plural']} = sessions x (the site's median conversion rate - the page's rate). Strong means the worst quarter of the site on both conversion and engagement, with {int(STRONG_MIN_SESSIONS)}+ sessions.",
-            "Conversions are the events set up on Settings → Conversions & goals. Bounce rate is not shown: it is 100% minus engagement.",
+            f"A page's rate is the share of its organic visits with at least one {noun['singular']} (GA4 counts a visit once, however many {noun['plural']} it produced). Missed {noun['plural']} = sessions x (the site's median rate - the page's rate). Strong means the worst quarter of the site on both conversion and engagement, with {int(STRONG_MIN_SESSIONS)}+ sessions.",
+            "Conversions are the lead events set up on Settings → Conversions & goals, with test leads excluded. Bounce rate is not shown: it is 100% minus engagement.",
             "When a bucket is chosen, its pages are the ones Search Console shows for a search containing one of its terms; the site's norm still comes from every qualifying page.",
         ],
     }

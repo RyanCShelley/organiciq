@@ -81,3 +81,44 @@ def fetch_lead_session_measurement(
         "sessions": int(denominator), "lead_sessions": int(numerator),
         "conversion_rate_pct": float(numerator / denominator * 100) if denominator else None,
         "source_metadata": {"sessions": denominator_rows.pages, "lead_sessions": numerator_rows.pages}}
+
+
+def fetch_lead_sessions_by_landing_page(
+    *, access_token: str, property_id: str, start_date: date, end_date: date,
+    lead_events: list[str], path_prefix: str | None = None,
+) -> list[dict[str, Any]]:
+    """Visits with at least one selected lead event, per day, landing page and source.
+
+    One filtered sessions report, so GA4 counts a visit once however many lead events it
+    produced. Rows keep the date, source, medium and channel group so the caller can
+    classify the channel and apply lead exclusions exactly as stored events are.
+    """
+    names = sorted(set(name for name in lead_events if name))
+    if not names:
+        return []
+    if end_date < start_date:
+        raise ValueError("Lead-session period is reversed")
+    scope = _scope_filter(path_prefix)
+    selected = {"filter": {"fieldName": "eventName", "inListFilter": {"values": names, "caseSensitive": True}}}
+    dimensions = ["date", "landingPage", "sessionSource", "sessionMedium", "sessionDefaultChannelGroup"]
+    rows = run_report(
+        access_token=access_token, property_id=property_id, start_date=start_date, end_date=end_date,
+        dimensions=dimensions, metrics=["sessions"],
+        dimension_filter={"andGroup": {"expressions": [scope, selected]}} if scope else selected,
+        timeout_seconds=20.0, max_attempts=2,
+    )
+    if not getattr(rows, "complete", False):
+        raise ValueError("Lead-session report completeness was not verified")
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        dims = [d.get("value") for d in row.get("dimensionValues") or []]
+        values = row.get("metricValues") or []
+        if len(dims) != len(dimensions) or len(values) != 1:
+            raise ValueError("Lead-session report row is malformed")
+        raw_day = dims[0] or ""
+        out.append({
+            "date": f"{raw_day[:4]}-{raw_day[4:6]}-{raw_day[6:8]}",
+            "landing_page": dims[1], "source": dims[2], "medium": dims[3], "channel_group": dims[4],
+            "sessions": int(Decimal(values[0].get("value") or "0")),
+        })
+    return out
