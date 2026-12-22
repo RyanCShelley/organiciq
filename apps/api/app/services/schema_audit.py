@@ -25,7 +25,7 @@ from app.schema_validation.engine import defined_ids, validate_page
 from app.schema_validation.recommendation_rules import missing_types
 from app.schema_validation.vocabulary import load as load_vocabulary
 from app.services.competitors import bare_domain
-from app.services.site_health import is_pagination
+from app.core.urls import is_pagination
 
 LISTED = 150
 

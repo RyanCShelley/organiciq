@@ -36,7 +36,8 @@ def test_both_scores_with_the_change_on_last_month_and_the_checks_behind_them(db
     assert (sh["geo"]["score"], sh["geo"]["change"], sh["geo"]["partial"]) == (58, 8, True)
     assert sh["seo"]["checks"] == [{"label": "Page titles", "score": 80, "affected": 24, "total": 120}]
     assert sh["geo"]["signals"][0]["score"] == 60 and sh["geo"]["signals"][1]["score"] is None  # an unmeasured signal is blank, never 0
-    assert (sh["new_issues"], sh["fixed_issues"]) == (1, 1)
+    # Legacy snapshots have no proof that the missing URL was rechecked.
+    assert (sh["new_issues"], sh["fixed_issues"]) == (1, 0)
     assert sh["pages"] == 120 and sh["source"] == "Organic IQ site crawl"
 
 

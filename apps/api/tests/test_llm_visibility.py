@@ -515,3 +515,11 @@ def test_pooled_share_of_voice_adds_up_to_100_and_always_lists_the_client():
     assert shares == {"Acme": 25.0, "Rival": 50.0, "Other": 25.0}
     nobody = report.pooled_share_of_voice([row("q", "ChatGPT", "Not visible")], "Acme")
     assert nobody == [{"name": "Acme", "mentions": 0, "share_pct": None, "is_self": True}]
+
+
+def test_citations_require_the_right_host():
+    for bad in ["https://otherabsolutelynatural.com", "https://absolutelynatural.com.other.org",
+                "https://example.org/absolutelynatural.com", "https://absolutelynatural.com@example.org"]:
+        assert not analyze.analyze(bad, [bad], CONFIG).url_cited
+    assert not analyze.analyze("Email info@absolutelynatural.com", [], CONFIG).url_cited
+    assert analyze.analyze("Read https://Blog.AbsolutelyNatural.com/a.", [], CONFIG).url_cited

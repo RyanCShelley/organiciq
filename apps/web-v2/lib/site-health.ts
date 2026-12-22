@@ -25,7 +25,9 @@ export type ShCheck = {
   key: string;
   label: string;
   weight: number;
-  score: number;
+  score: number | null;
+  measured?: boolean;
+  unknown?: number;
   affected: number;
   total: number;
   detail: string;
@@ -41,9 +43,10 @@ export type ShData = {
   locked: boolean;
   crawl_date: string;
   crawl: { date: string; pages: number; limit: number; hit_limit: boolean };
-  seo: { score: number; grade: string; checks: ShCheck[]; pages: number };
-  geo: { score: number; grade: string; signals: ShSignal[]; partial: boolean; answers: { run_date: string; answers: number; platforms_naming: string[] } | null };
-  previous: { month: string; seo: number; geo: number; crawl_date: string } | null;
+  ai_performance?: { responses: number; runs: number; visibility_rate: number; mentions: number; citations: number; share_pct: number | null } | null;
+  seo: { checked_pages?: number; measured_weight?: number; partial?: boolean; score: number; grade: string; checks: ShCheck[]; pages: number };
+  geo: { version?: number; measured_weight?: number; score: number | null; grade: string | null; signals: ShSignal[]; partial: boolean; answers?: { run_date: string; answers: number; platforms_naming: string[] } | null };
+  previous: { month: string; seo: number; geo: number | null; crawl_date: string } | null;
   changes: ShChange[];
   by_page?: ShPageEntry[];
   site_wide?: ShPageIssue[];

@@ -71,8 +71,8 @@ def test_a_page_the_crawl_never_saw_gets_real_readings_and_names_what_is_not_kno
     # Read from the live sitemap: two pages listed, this one is not.
     assert c["sitemap"]["state"] == "problem" and "2 pages" in c["sitemap"]["detail"]
     assert c["schema"]["state"] in ("clean", "problem") and "Article" in out["schema"]["present"]
-    assert c["faq"]["state"] == "problem" and c["faq"]["value"] == 1
-    assert c["crawler"]["state"] == "problem" and c["crawler"]["value"] == ["GPTBot"]
+    assert c["faq"]["state"] == "info" and c["faq"]["value"] == 1
+    assert c["crawler"]["state"] == "clean"
     assert c["updated"]["value"] == "2026-12-03"
     # Links in are only known from the crawl, which did not have the page: unknown, not zero.
     assert c["inbound"]["state"] == "unknown" and c["inbound"]["value"] is None and "30 Nov 2026" in c["inbound"]["detail"]
@@ -88,12 +88,12 @@ def test_a_page_the_crawl_never_saw_gets_real_readings_and_names_what_is_not_kno
     seo, geo = out["scores"]["seo"], out["scores"]["geo"]
     assert seo["score"] == 97 and seo["grade"] == "A+" and seo["measured_weight"] == 100 and seo["not_measured"] == []
     assert {s["key"]: s["score"] for s in seo["signals"]}["site_files"] == 70
-    # GEO stands on the 45 points a page read can measure, and names the rest instead of scoring them.
     g = {s["key"]: s for s in geo["signals"]}
-    assert geo["measured_weight"] == 45 and geo["total_weight"] == 100
-    assert geo["not_measured"] == ["Citation", "Content depth", "Knowledge graph presence", "Source attribution"]
-    assert g["faq"]["score"] == 0 and g["entity"]["score"] == 100 and g["crawler"]["score"] == 80 and g["citation"]["score"] is None and g["citation"]["points"] is None
-    assert geo["score"] == round((15 * g["schema"]["score"] + 0 + 10 * 100 + 10 * 80) / 45)
+    assert set(g) == {"schema", "entity", "extractability", "trust", "links", "crawler"}
+    assert geo["measured_weight"] == geo["total_weight"] == 100
+    assert g["crawler"]["score"] == 100 and g["entity"]["score"] == 50
+    assert geo["score"] == round(sum(s["weight"] * s["score"] for s in g.values()) / 100)
+
     assert page_check.recent(db, client_a)[0]["seo_score"] == 97
 
     # Kept apart from the crawl: the crawl still has one page and no month's score was written.

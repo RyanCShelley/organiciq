@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from app.models.crawl import CRAWL_SOURCE_FIRST_PARTY, FactCrawlInternalLink, FactCrawlPageIssue, FactCrawlPageSchema, FactCrawlPageSnapshot
 from app.models.llm_visibility import LlmResponse, LlmRun
 from app.services import site_health as sh
+from app.services.competitors import bare_domain
 from tests.conftest import client_header
 
 CRAWL = date(2026, 10, 20)
@@ -64,34 +65,30 @@ def test_a_robots_and_sitemap_problem_costs_the_site_files_check(db, client_a):
     assert check["score"] == 30 and "no sitemap found" in check["detail"]
 
 
-def test_geo_readiness_ports_the_graders_signals_and_says_what_it_could_not_measure(db, client_a):
+def test_technical_geo_is_independent_of_ai_results(client, db, client_a, admin_user):
     seed(db, client_a)
-    schema(db, client_a, "/", "Organization", raw_text='{"@type":"Organization","telephone":"555","address":{"streetAddress":"1 Main"}}')
-    schema(db, client_a, "/faq", "FAQPage")
-    db.add(FactCrawlPageIssue(client_id=client_a.id, source=CRAWL_SOURCE_FIRST_PARTY, snapshot_date=CRAWL, issue_code="ai_crawlers_blocked", normalized_url=None, raw={"agents": ["GPTBot", "CCBot"]}))
+    h = client_header(client_a.id, admin_user.email)
+    db.add(FactCrawlPageIssue(client_id=client_a.id, source=CRAWL_SOURCE_FIRST_PARTY, snapshot_date=CRAWL,
+                              issue_code="ai_crawlers_blocked", raw={"agents": ["GPTBot", "CCBot"]}))
     db.commit()
-    geo = sh.geo_readiness(db, client_a)
-    by = {s["key"]: s for s in geo["signals"]}
-    assert by["schema"]["score"] == 70  # json-ld 40, plus 10 each for product, organization and faqpage
-    assert by["faq"]["score"] == 0 and by["crawler"]["score"] == 60 and by["crawler"]["detail"]["blocked"] == ["gptbot", "ccbot"]
-    assert by["entity"]["detail"]["about_page"] and by["entity"]["detail"]["contact_page"] and by["entity"]["detail"]["phone_in_markup"]
-    assert by["citation"]["measured"] is False and geo["partial"] is True and sum(sh.GEO_WEIGHTS.values()) == 100
-
-
-def test_geo_answer_signals_come_from_the_latest_ai_run(db, client_a):
-    seed(db, client_a)
-    run = LlmRun(client_id=client_a.id, status="completed")
+    before = sh.geo_readiness(db, client_a)
+    by = {s["key"]: s for s in before["signals"]}
+    assert set(by) == {"schema", "entity", "extractability", "trust", "links", "crawler"}
+    assert sum(sh.GEO_WEIGHTS.values()) == 100 and by["crawler"]["score"] == 100
+    assert before["version"] == 2 and "answers" not in before
+    assert client.get("/v2/site-health", headers=h).json()["data"]["ai_performance"] is None
+    run = LlmRun(client_id=client_a.id, status="completed", started_at=datetime(2026, 10, 10, tzinfo=timezone.utc))
     db.add(run)
     db.flush()
-    domain = sh.bare_domain(client_a.domain)
-    long_text = f"According to {domain}, the 2026 range costs $20. " + "x" * 700
-    for platform, mentioned in (("openai", True), ("gemini", True), ("anthropic", False)):
-        db.add(LlmResponse(run_id=run.id, client_id=client_a.id, query_text="q", platform=platform, visibility_type="Mentioned", brand_mentioned=mentioned, url_cited=False, full_response=long_text))
+    for i, (vis, named) in enumerate([("Cited + Mentioned", False), ("Not visible", False), ("Cited", True), ("Error", False)]):
+        db.add(LlmResponse(run_id=run.id, client_id=client_a.id, query_text=str(i), platform="openai",
+                           visibility_type=vis, brand_mentioned=i == 0, url_cited=vis.startswith("Cited"),
+                           asked_by_name=named, full_response="Example response", competitors_mentioned=["Other"] if i == 1 else []))
     db.commit()
-    geo = sh.geo_readiness(db, client_a)
-    by = {s["key"]: s for s in geo["signals"]}
-    assert by["citation"]["score"] == 100 and by["attribution"]["score"] == 100 and by["graph"]["score"] == 50
-    assert by["depth"]["score"] == 45 and geo["partial"] is False  # a year 20, over 300 characters 15, over 600 characters 10
+    assert sh.geo_readiness(db, client_a) == before
+    data = client.get("/v2/site-health", headers=h).json()["data"]
+    assert data["ai_performance"] == dict(responses=2, visibility_rate=0.5, citations=1, mentions=1, share_pct=50, runs=1)
+    assert data["geo"]["score"] == before["score"]
 
 
 def test_the_month_is_kept_locked_when_over_and_compared_with_the_month_before(client, db, client_a, admin_user):
@@ -102,7 +99,7 @@ def test_the_month_is_kept_locked_when_over_and_compared_with_the_month_before(c
     assert first["locked"] is True and first["previous"] is None and first["crawl"]["pages"] == 9
     # A later crawl (a page fixed) in November writes November and leaves October as it was.
     db.query(FactCrawlPageSnapshot).delete()
-    for path in ("/", "/a", "/b"):
+    for path in ("/", "/a", "/b", "/dup1", "/nodesc"):
         page(db, client_a, path, snap=date(2026, 11, 2))
     db.commit()
     sh.record(db, client_a)
@@ -124,59 +121,13 @@ def test_a_site_that_was_never_crawled_has_no_scores(client, db, client_a, admin
     assert client.get("/v2/site-health", params={"month": "nope"}, headers=client_header(client_a.id, admin_user.email)).status_code == 400
 
 
-def test_each_geo_signal_lists_what_to_fix(db, client_a):
-    from app.models.gsc import FactGscQueryPage
-    from app.models.watchlist import WatchlistBucket, WatchlistKeyword
-
-    seed(db, client_a)  # pages /, /about-us, /pages/contact, /a, /b, /dup1, /nodesc; JSON-LD Product on / and /a
-    db.add(FactCrawlPageIssue(client_id=client_a.id, source=CRAWL_SOURCE_FIRST_PARTY, snapshot_date=CRAWL, issue_code="ai_crawlers_blocked", normalized_url=None, raw={"agents": ["GPTBot"]}))
-    for url, imp in ((BASE + "/a", 900), (BASE + "/b", 300)):
-        db.add(FactGscQueryPage(client_id=client_a.id, date=date(2026, 10, 10), query="natural spf", raw_url=url, normalized_url=url, country="usa", device="DESKTOP",
-                                impressions=Decimal(imp), clicks=Decimal(1), ctr=Decimal(0), average_position=Decimal(5)))
-    b = WatchlistBucket(client_id=client_a.id, name="SPF", name_key="spf", sort_order=0)
-    db.add(b)
-    db.flush()
-    db.add(WatchlistKeyword(client_id=client_a.id, bucket_id=b.id, keyword="natural spf", keyword_key="natural spf", paired_ai_prompt="What is the best natural SPF?"))
-    run = LlmRun(client_id=client_a.id, status="completed")
-    db.add(run)
-    db.flush()
-    for platform in ("openai", "gemini"):
-        db.add(LlmResponse(run_id=run.id, client_id=client_a.id, query_text="What is the best natural SPF?", platform=platform, visibility_type="Not visible", brand_mentioned=False, url_cited=False, full_response="Try Badger."))
-    db.commit()
-    by = {s["key"]: s for s in sh.geo_readiness(db, client_a)["signals"]}
-    schema_urls = [i["url"] for i in by["schema"]["items"]]
-    assert BASE + "/" not in schema_urls[1:] and BASE + "/b" in schema_urls and by["schema"]["items"][0]["text"].startswith("No Organization markup")
-    assert [i["url"] for i in by["faq"]["items"]] == [BASE + "/a", BASE + "/b"] and "900" in by["faq"]["items"][0]["text"]
-    assert any("No phone number" in i["text"] for i in by["entity"]["items"]) and any(i["url"] == BASE + "/nodesc" for i in by["entity"]["items"])
-    assert by["crawler"]["items"][0]["text"].startswith("GPTBot is blocked") and by["crawler"]["items"][0]["url"].endswith("/robots.txt")
-    cite = by["citation"]["items"][0]
-    assert "none of 2 answers" in cite["text"] and cite["url"] == BASE + "/a", "the page to strengthen is the one that shows most for the keyword"
-    assert by["citation"]["affected"] == 1 and any("never named the brand" in i["text"] for i in by["graph"]["items"])
-    assert by["depth"]["items"][0]["url"] == BASE + "/a"
-    # A platform that gave no answer is listed too, so a score of 75 is never a mystery: the platform is named and the reason given.
-    texts = [i["text"] for i in by["graph"]["items"]]
-    assert any(t.startswith("Claude gave no usable answer") for t in texts) and any(t.startswith("ChatGPT answered 1 times") or t.startswith("Gemini answered 1 times") for t in texts)
-    assert "Gemini: never names the brand" in by["graph"]["summary"] and "Claude: no usable answer" in by["graph"]["summary"]
-    assert by["citation"]["summary"] == "0 of 2 answers carry the site's address."
-    # Every item says what it is about, what is wrong and what to do, in plain words.
-    assert cite["subject"] == "“What is the best natural SPF?”" and cite["problem"] == "None of 2 AI answers carry the site's address." and cite["fix"].startswith("Strengthen this page for “natural spf”")
-    assert by["depth"]["items"][0]["problem"].startswith("The answers give little specific detail") and "numbers" in by["depth"]["items"][0]["fix"]
-    assert by["faq"]["items"][0]["problem"] == "Shown 900 times in Google in 90 days, and the page has no FAQ markup." and "FAQPage" in by["faq"]["items"][0]["fix"]
-    assert all(i["problem"] and i["fix"] for sig in by.values() for i in sig["items"])
-
-
-def test_faq_is_scored_page_by_page_on_the_pages_google_shows_most(db, client_a):
-    from app.models.gsc import FactGscQueryPage
-
+def test_technical_geo_advice_is_actionable_and_faq_is_optional(db, client_a):
     seed(db, client_a)
-    for url, imp in ((BASE + "/a", 900), (BASE + "/b", 300), (BASE + "/", 100), (BASE + "/not-crawled", 5000)):
-        db.add(FactGscQueryPage(client_id=client_a.id, date=date(2026, 10, 10), query="q", raw_url=url, normalized_url=url, country="usa", device="DESKTOP",
-                                impressions=Decimal(imp), clicks=Decimal(1), ctr=Decimal(0), average_position=Decimal(5)))
-    schema(db, client_a, "/a", "FAQPage")
-    db.commit()
-    faq = next(s for s in sh.geo_readiness(db, client_a)["signals"] if s["key"] == "faq")
-    assert faq["score"] == 33 and faq["detail"] == {"pages": 3, "with_markup": 1}  # /a has it; /b and / do not; an uncrawled page is not judged
-    assert [i["url"] for i in faq["items"]] == [BASE + "/b", BASE + "/"] and faq["affected"] == 2
+    signals = sh.geo_readiness(db, client_a)["signals"]
+    assert all(s["key"] != "faq" for s in signals)
+    assert any(s["items"] for s in signals)
+    for s in signals:
+        assert all(i["problem"] and i["fix"] for i in s["items"])
 
 
 def test_numbered_list_pages_are_not_judged_in_geo_readiness(db, client_a):
@@ -298,7 +249,7 @@ def test_by_page_and_site_wide_merge_seo_and_geo_with_prescribed_fixes(db, clien
     db.add(FactCrawlInternalLink(client_id=client_a.id, source=CRAWL_SOURCE_FIRST_PARTY, snapshot_date=CRAWL, from_url=BASE + "/hub", to_url=BASE + "/server-err", in_content=True, is_template=False, occurrences=1))
     db.add(FactCrawlPageIssue(client_id=client_a.id, source=CRAWL_SOURCE_FIRST_PARTY, snapshot_date=CRAWL, issue_code="no_robots", normalized_url=None, raw={}))
     db.add(FactCrawlPageIssue(client_id=client_a.id, source=CRAWL_SOURCE_FIRST_PARTY, snapshot_date=CRAWL, issue_code="sitemap_missing", normalized_url=None, raw={}))
-    db.add(FactCrawlPageIssue(client_id=client_a.id, source=CRAWL_SOURCE_FIRST_PARTY, snapshot_date=CRAWL, issue_code="ai_crawlers_blocked", normalized_url=None, raw={"agents": ["GPTBot"]}))
+    db.add(FactCrawlPageIssue(client_id=client_a.id, source=CRAWL_SOURCE_FIRST_PARTY, snapshot_date=CRAWL, issue_code="ai_crawlers_blocked", normalized_url=None, raw={"agents": ["OAI-SearchBot"]}))
 
     db.add(FactGscQueryPage(client_id=client_a.id, date=date(2026, 10, 10), query="best widget", raw_url=BASE + "/", normalized_url=BASE + "/", country="usa", device="DESKTOP",
                             impressions=Decimal(500), clicks=Decimal(10), ctr=Decimal(0), average_position=Decimal(4)))
@@ -348,7 +299,7 @@ def test_by_page_and_site_wide_merge_seo_and_geo_with_prescribed_fixes(db, clien
     assert idx["severity"] == "high"
 
     # AI crawler block is on /robots.txt in by_page, NOT duplicated in site_wide
-    robots_url = f"https://{sh.bare_domain(client_a.domain)}/robots.txt"
+    robots_url = f"https://{bare_domain(client_a.domain)}/robots.txt"
     assert any(i["source"] == "geo" and i["key"] == "crawler" for i in by_url[robots_url]["issues"])
 
     # site_files and url=None GEO items (about/contact, graph, unmapped prompt) live exclusively in site_wide
@@ -358,8 +309,8 @@ def test_by_page_and_site_wide_merge_seo_and_geo_with_prescribed_fixes(db, clien
     assert not any(i["key"] == "site_files" for p in built["by_page"] for i in p["issues"])
     assert not any(i["key"] == "crawler" for i in site_wide)
     assert any(i["source"] == "geo" and i["key"] == "entity" and i["subject"] == "The site" for i in site_wide)
-    assert any(i["source"] == "geo" and i["key"] == "graph" for i in site_wide)
-    assert any(i["source"] == "geo" and i["key"] == "citation" and "Unmapped prompt?" in (i["subject"] or "") for i in site_wide)
+    assert not any(i["source"] == "geo" and i["key"] == "graph" for i in site_wide)
+    assert not any(i["source"] == "geo" and i["key"] == "citation" and "Unmapped prompt?" in (i["subject"] or "") for i in site_wide)
 
     # Every issue carries valid deterministic metadata
     for issue in [i for p in built["by_page"] for i in p["issues"]] + site_wide:
@@ -456,7 +407,10 @@ def test_legacy_snapshots_upgrade_on_current_crawl_and_synthesize_by_page_when_l
     # 2) Current-crawl month (2026-10) saved with legacy schema upgrades automatically via _payload_needs_upgrade
     db.add(SiteHealthSnapshot(client_id=client_a.id, month="2026-10", crawl_date=CRAWL, payload=legacy_sep))
     db.commit()
-    oct_data = sh.for_month(db, client_a, "2026-10", today=date(2026, 11, 5))
+    locked = sh.for_month(db, client_a, "2026-10", today=date(2026, 11, 5))
+    assert locked["geo"]["score"] == 62 and "version" not in locked["geo"]
+    oct_data = sh.for_month(db, client_a, "2026-10", today=date(2026, 10, 25))
+    assert oct_data["geo"]["version"] == 2 and oct_data["previous"] is None
     assert oct_data is not None
     oct_keys = {c["key"] for c in oct_data["seo"]["checks"]}
     assert {"missing_titles", "duplicate_titles", "missing_descriptions", "duplicate_descriptions"} <= oct_keys

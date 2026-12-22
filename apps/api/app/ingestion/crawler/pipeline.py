@@ -125,8 +125,8 @@ def _snapshot_rows(
                 "in_sitemap": page.in_sitemap,
                 # Empty string means "crawled and absent"; null would read as
                 # "never looked", which is a different finding.
-                "title": title,
-                "description": description,
+                "title": title if parsed else None,
+                "description": description if parsed else None,
                 "title_duplicate": bool(title.strip())
                 and title.strip().lower() in duplicate_titles,
                 "description_duplicate": bool(description.strip())
@@ -301,9 +301,14 @@ def _site_issue_rows(
     elif not result.sitemap_urls:
         codes.append(("sitemap_missing", {}))
 
-    # A page an answer engine cannot fetch cannot be cited by it, however
-    # well it answers the question. Usually a plugin's default rule rather
-    # than a decision anyone made.
+    # The sparse access record also marks a completed path-level check when
+    # the crawler found no blocks. The older root-only issue is kept separately.
+    if result.search_blocked is not None:
+        codes.append(("ai_search_access", {
+            "blocked": result.search_blocked,
+            "unknown": result.search_unknown,
+            "hit_page_limit": result.hit_page_limit,
+        }))
     if result.ai_crawlers_blocked:
         codes.append(
             ("ai_crawlers_blocked", {"agents": list(result.ai_crawlers_blocked)})
@@ -497,8 +502,11 @@ def run_site_crawl_job(db: Session, job: SyncJob) -> SyncJob:
             db.query(FactCrawlPageIssue).filter(
                 FactCrawlPageIssue.client_id == job.client_id,
                 FactCrawlPageIssue.source == CRAWL_SOURCE_FIRST_PARTY,
+                FactCrawlPageIssue.issue_code != "ai_search_access",
             ).delete(synchronize_session=False)
-            issue_rows = _site_issue_rows(job.client_id, result, snapshot_date=date.today())
+            # Never attach an incomplete path sample to the previous crawl.
+            issue_rows = [row for row in _site_issue_rows(job.client_id, result, snapshot_date=date.today())
+                          if row["issue_code"] != "ai_search_access"]
             if issue_rows:
                 db.execute(insert(FactCrawlPageIssue).values(issue_rows))
             job.records_written = len(issue_rows)

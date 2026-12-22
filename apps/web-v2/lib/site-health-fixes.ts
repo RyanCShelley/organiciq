@@ -47,8 +47,8 @@ export type PassingFix = {
   tags: ("SEO" | "GEO")[];
 };
 
-export const gainOf = (weight: number, score: number): number =>
-  +((weight * (100 - score)) / 100).toFixed(1);
+export const gainOf = (weight: number, score: number, measured = 100): number =>
+  +((weight * (100 - score)) / measured).toFixed(1);
 
 const shortPath = (url: string) => url.replace(/^https?:\/\/[^/]+/, "") || "/";
 
@@ -107,6 +107,9 @@ const OWNER_MAP: Record<string, FixOwner> = {
   descriptions: "SEO",
   dup_descriptions: "SEO",
   entity: "SEO",
+  extractability: "Content",
+  trust: "Content",
+  links: "SEO",
   graph: "SEO",
 };
 
@@ -247,7 +250,7 @@ const GEO_COPY: Record<string, CopySpec> = {
   crawler: {
     name: "AI crawlers blocked",
     unit: "checks",
-    problem: () => "AI crawlers (GPTBot, ClaudeBot, PerplexityBot) are blocked in robots.txt or meta tags.",
+    problem: () => "Search crawlers are blocked on some checked URLs. Review the rules for each affected path.",
     steps: [
       "Allow AI search crawlers in robots.txt unless intentionally restricted.",
     ],
@@ -376,50 +379,44 @@ export function buildUnifiedFixes(
   const seoSchema = data.seo.checks.find((c) => c.key === "schema");
   const geoSchema = data.geo.signals.find((s) => s.key === "schema");
 
-  if (seoSchema || geoSchema) {
-    const seoGain = seoSchema ? { weight: seoSchema.weight, score: seoSchema.score, gain: gainOf(seoSchema.weight, seoSchema.score) } : undefined;
+  if (seoSchema?.score != null || geoSchema?.measured) {
+    const seoGain = seoSchema?.score != null ? { weight: seoSchema.weight, score: seoSchema.score, gain: gainOf(seoSchema.weight, seoSchema.score, data.seo.measured_weight) } : undefined;
     const geoGain =
       geoSchema && geoSchema.measured && geoSchema.score != null
-        ? { weight: geoSchema.weight, score: geoSchema.score, gain: gainOf(geoSchema.weight, geoSchema.score) }
+        ? { weight: geoSchema.weight, score: geoSchema.score, gain: gainOf(geoSchema.weight, geoSchema.score, data.geo.measured_weight) }
         : undefined;
     const totalGain = +(((seoGain?.gain ?? 0) + (geoGain?.gain ?? 0))).toFixed(1);
     const affected = Math.max(seoSchema?.affected ?? 0, geoSchema?.affected ?? 0);
 
     if (totalGain > 0 || affected > 0) {
-      const urls = seoSchema?.urls?.length ? seoSchema.urls : (geoSchema?.items.map((i) => i.url).filter((u): u is string => Boolean(u)) ?? []);
+      const urls = [...new Set([...(seoSchema?.urls ?? []), ...(geoSchema?.items.flatMap((i) => i.url ? [i.url] : []) ?? [])])];
       const ch = changeByKey.get("schema");
       toFix.push({
         id: "schema",
-        name: "Structured data missing",
+        name: "Structured data issues",
         seo: seoGain && seoGain.gain > 0 ? seoGain : undefined,
         geo: geoGain && geoGain.gain > 0 ? geoGain : undefined,
         totalGain,
         affected,
         unit: "pages",
         owner: "Developer",
-        problem: `${affected} of ${seoSchema?.total || data.crawl.pages} indexable pages carry no valid structured data, so neither Google nor AI tools can read entities, products, or articles reliably.`,
-        steps: [
-          "Add Product or Service schema (name, description, price/offers) to your primary commercial template.",
-          "Add CollectionPage and BreadcrumbList to collection or category templates.",
-          "Add Article schema with author and datePublished to blog templates.",
-          "Add Organization schema (name, logo, phone, address) once on the homepage.",
-        ],
-        note: "These are template-level fixes—fixing 3–4 templates covers the entire site.",
+        problem: "Some pages have missing, invalid or incomplete structured data.",
+        steps: ["Review Machine Readability for the expected types and validation errors on each affected page."],
         toolLink: toolLinkFor("schema", clientSlug),
         groups: templateGroups(urls),
         change: ch ? { newCount: ch.new_count, fixedCount: ch.fixed_count } : undefined,
       });
     } else {
       const tags: ("SEO" | "GEO")[] = [];
-      if (seoSchema) tags.push("SEO");
+      if (seoGain) tags.push("SEO");
       if (geoSchema?.measured) tags.push("GEO");
       passing.push({ id: "schema", name: "Structured data", tags });
     }
   }
 
   for (const c of data.seo.checks) {
-    if (c.key === "schema") continue;
-    const g = gainOf(c.weight, c.score);
+    if (c.key === "schema" || c.score == null || c.measured === false) continue;
+    const g = gainOf(c.weight, c.score, data.seo.measured_weight);
     if (g > 0 || c.affected > 0) {
       const copy = SEO_COPY[c.key];
       const ch = changeByKey.get(c.key);
@@ -446,9 +443,9 @@ export function buildUnifiedFixes(
   for (const s of data.geo.signals) {
     if (s.key === "schema") continue;
     if (!s.measured || s.score == null) continue;
-    const g = gainOf(s.weight, s.score);
+    const g = gainOf(s.weight, s.score, data.geo.measured_weight);
     if (g > 0 || s.affected > 0) {
-      const copy = GEO_COPY[s.key];
+      const copy = data.geo.version === 2 ? undefined : GEO_COPY[s.key];
       toFix.push({
         id: `geo:${s.key}`,
         name: copy?.name ?? s.label,
@@ -458,7 +455,7 @@ export function buildUnifiedFixes(
         unit: copy?.unit ?? "items",
         owner: OWNER_MAP[s.key] ?? "Content",
         problem: copy ? copy.problem(s.affected) : s.summary || s.note,
-        steps: copy?.steps ?? [s.note],
+        steps: copy?.steps ?? [...new Set(s.items.map((i) => i.fix || i.text))].slice(0, 5),
         note: s.note,
         toolLink: toolLinkFor(s.key, clientSlug),
         groups: buildGeoGroups(s, clientSlug),

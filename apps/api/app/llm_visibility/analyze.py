@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 
 import httpx
@@ -50,6 +51,14 @@ def find_word(lower: str, pattern: str) -> int:
     return match.end() - len(p)
 
 
+def _host(value: str) -> str:
+    try:
+        parts = urlsplit(value if "://" in value else "//" + value)
+        return (parts.hostname or "").lower().rstrip(".")
+    except ValueError:
+        return ""
+
+
 def analyze(text: str, citations: list[str], config: BrandConfig) -> Analysis:
     lower = text.lower()
     result = Analysis()
@@ -81,19 +90,23 @@ def analyze(text: str, citations: list[str], config: BrandConfig) -> Analysis:
             result.brand_rank = rank
             break
 
-    domain = config.domain.lower().strip()
-    if domain and domain in lower:
-        result.url_cited = True
-        found_urls = re.findall(rf"https?://[^\s)\]]*{re.escape(domain)}[^\s)\]]*", text, flags=re.IGNORECASE)
-        result.cited_urls = found_urls or [domain]
+    domain = _host(config.domain.strip()).removeprefix("www.")
 
-    if domain:
-        for index, cited in enumerate(citations):
-            if domain in str(cited).lower():
-                result.url_cited = True
-                if cited not in result.cited_urls:
-                    result.cited_urls.append(cited)
-                result.position = f"Source #{index + 1} of {len(citations)}"
+    def matches(url: str) -> bool:
+        host = _host(url)
+        return bool(domain) and (host == domain or host.endswith("." + domain))
+
+    # Plain mentions, path fragments and lookalike domains are not site links.
+    for url in re.findall(r"""https?://[^\s)\]<>"']+""", text, flags=re.IGNORECASE):
+        url = url.rstrip(".,;:!?")
+        if matches(url) and url not in result.cited_urls:
+            result.cited_urls.append(url)
+    for index, cited in enumerate(citations):
+        if matches(cited):
+            if cited not in result.cited_urls:
+                result.cited_urls.append(cited)
+            result.position = f"Source #{index + 1} of {len(citations)}"
+    result.url_cited = bool(result.cited_urls)
     return result
 
 

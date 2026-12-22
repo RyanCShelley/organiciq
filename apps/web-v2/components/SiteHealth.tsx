@@ -52,10 +52,11 @@ function ScoreCard({
 }: {
   label: string;
   question: string;
-  score: number;
-  grade: string;
+  score: number | null;
+  grade: string | null;
   gainAvailable: number;
 }) {
+  if (score == null) return <p>{label} · No eligible pages</p>;
   const r = 23;
   const circ = 2 * Math.PI * r;
   const color = ringColor(score);
@@ -449,6 +450,7 @@ type SignalRow = {
   score: number | null;
   weight: number;
   measured: boolean;
+  note?: string;
   fixId?: string;
 };
 
@@ -466,8 +468,8 @@ function OverviewScoreCard({
 }: {
   title: string;
   question: string;
-  score: number;
-  grade: string;
+  score: number | null;
+  grade: string | null;
   previousScore: number | null | undefined;
   previousDate?: string | null;
   projectedScore: number;
@@ -475,6 +477,7 @@ function OverviewScoreCard({
   signals: SignalRow[];
   onSelectFix: (fixId: string) => void;
 }) {
+  if (score == null) return <p className="rounded-xl border border-[#ececec] bg-white p-5">{title} · No eligible pages</p>;
   const r = 41;
   const circ = 2 * Math.PI * r;
   const color = overviewColor(score);
@@ -529,7 +532,7 @@ function OverviewScoreCard({
                 {previousDate ? `Vs. ${shortDay(previousDate)}` : "Vs. earlier crawl"}
               </div>
               {delta == null ? (
-                <div className="text-xs font-semibold text-[#7a838c]">— no prior crawl</div>
+                <div className="text-xs font-semibold text-[#7a838c]">No comparison</div>
               ) : delta === 0 ? (
                 <div className="text-xs font-semibold text-[#4a5560]">No change</div>
               ) : (
@@ -543,7 +546,7 @@ function OverviewScoreCard({
       </div>
 
       <div className="mt-4 border-t border-[#eef0f1] pt-3">
-        <div className="mb-1.5 grid grid-cols-[minmax(0,1fr)_140px_42px_48px] items-center gap-2 text-[10px] font-bold uppercase tracking-[0.1em] text-[#7a838c]">
+        <div className="mb-1.5 grid grid-cols-[minmax(0,1fr)_20%_32px_24px] sm:grid-cols-[minmax(0,1fr)_140px_42px_48px] items-center gap-2 text-[10px] font-bold uppercase tracking-[0.1em] text-[#7a838c]">
           <span>Signal</span>
           <span>Score</span>
           <span className="text-right">Pts</span>
@@ -556,10 +559,10 @@ function OverviewScoreCard({
             const clickable = Boolean(sig.fixId);
             const rowContent = (
               <>
-                <span className={`truncate text-xs ${clickable ? "font-semibold text-[#0a0c0f] group-hover:text-[#00857b]" : "text-[#4a5560]"}`}>
+                <span title={sig.note} className={`truncate text-xs ${clickable ? "font-semibold text-[#0a0c0f] group-hover:text-[#00857b]" : "text-[#4a5560]"}`}>
                   {sig.label}
                 </span>
-                <span className="h-1.5 w-[140px] overflow-hidden rounded-full bg-[#eef0f1]">
+                <span className="h-1.5 w-full overflow-hidden rounded-full bg-[#eef0f1]">
                   <span className="block h-full rounded-full" style={{ width: `${w}%`, background: c }} />
                 </span>
                 <span className="text-right text-xs font-bold tabular-nums" style={{ color: sig.measured ? c : "#7a838c" }}>
@@ -574,12 +577,12 @@ function OverviewScoreCard({
                 key={sig.id}
                 type="button"
                 onClick={() => onSelectFix(sig.fixId!)}
-                className="group grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_140px_42px_48px] items-center gap-2 py-1.5 text-left hover:bg-[#f8f8f8]"
+                className="group grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_20%_32px_24px] sm:grid-cols-[minmax(0,1fr)_140px_42px_48px] items-center gap-2 py-1.5 text-left hover:bg-[#f8f8f8]"
               >
                 {rowContent}
               </button>
             ) : (
-              <div key={sig.id} className="grid grid-cols-[minmax(0,1fr)_140px_42px_48px] items-center gap-2 py-1.5">
+              <div key={sig.id} className="grid grid-cols-[minmax(0,1fr)_20%_32px_24px] sm:grid-cols-[minmax(0,1fr)_140px_42px_48px] items-center gap-2 py-1.5">
                 {rowContent}
               </div>
             );
@@ -623,12 +626,14 @@ function HeadlineCard({
 }
 
 function OverviewTab({
+  slug,
   data,
   toFix,
   issueStatus,
   onSelectFix,
   onOpenFixes,
 }: {
+  slug: string;
   data: ShData;
   toFix: UnifiedFix[];
   issueStatus: Record<string, FixStatus>;
@@ -644,9 +649,10 @@ function OverviewTab({
       return {
         id: `seo-${c.key}`,
         label: c.label,
+        note: c.detail,
         score: c.score,
         weight: c.weight,
-        measured: true,
+        measured: c.measured ?? c.score != null,
         fixId: openIds.has(fid) ? fid : undefined,
       };
     });
@@ -658,6 +664,7 @@ function OverviewTab({
       return {
         id: `geo-${s.key}`,
         label: s.label,
+        note: s.note,
         score: s.score,
         weight: s.weight,
         measured: s.measured,
@@ -669,24 +676,18 @@ function OverviewTab({
   const seoTop3Gain = top3.reduce((acc, f) => acc + (f.seo?.gain ?? 0), 0);
   const geoTop3Gain = top3.reduce((acc, f) => acc + (f.geo?.gain ?? 0), 0);
   const seoProjected = Math.min(100, Math.round(data.seo.score + seoTop3Gain));
-  const geoProjected = Math.min(100, Math.round(data.geo.score + geoTop3Gain));
+  const geoProjected = Math.min(100, Math.round((data.geo.score ?? 0) + geoTop3Gain));
 
   const seoFixCount = toFix.filter((f) => (f.seo?.gain ?? 0) > 0).length;
   const geoFixCount = toFix.filter((f) => (f.geo?.gain ?? 0) > 0).length;
 
   const totalCrawled = data.crawl.pages;
-  const healthyPages = Math.max(0, totalCrawled - (data.by_page?.length ?? 0));
-  const healthyPct = totalCrawled > 0 ? Math.round((healthyPages / totalCrawled) * 100) : 0;
-
-  const citationSig = data.geo.signals.find((s) => s.key === "citation");
-  const citationDetail = (citationSig?.detail ?? {}) as { cited?: number; answers?: number };
-  const answersTotal = citationDetail.answers ?? data.geo.answers?.answers ?? 0;
-  const answersCited = citationDetail.cited ?? 0;
-  const citedPct = answersTotal > 0 ? Math.round((answersCited / answersTotal) * 100) : 0;
-
-  const platformsNaming = data.geo.answers?.platforms_naming ?? [];
-  const platformsTotal = 4;
-  const brandPct = Math.round((platformsNaming.length / platformsTotal) * 100);
+  const ai = data.ai_performance;
+  const links = data.seo.checks.find((c) => c.key === "links");
+  const checked = data.seo.checked_pages;
+  const access = data.geo.signals.find((s) => s.key === "crawler");
+  const unknown = Number(access?.detail?.unknown ?? 0);
+  const pct = (n: number) => `${Number(n.toFixed(1))}%`;
 
   const doneCount = toFix.filter((f) => issueStatus[f.id] === "done").length;
   const sentCount = toFix.filter((f) => issueStatus[f.id] === "sent").length;
@@ -714,7 +715,7 @@ function OverviewTab({
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <OverviewScoreCard
             title="SEO health"
-            question="Is the site sound for search?"
+            question={data.seo.measured_weight != null ? `Technical checks · ${data.seo.measured_weight} of 100 points measured` : "Is the site sound for search?"}
             score={data.seo.score}
             grade={data.seo.grade}
             previousScore={data.previous?.seo}
@@ -726,7 +727,7 @@ function OverviewTab({
           />
           <OverviewScoreCard
             title="GEO readiness"
-            question="Can AI answers read and cite it?"
+            question={data.geo.version === 2 ? `Technical checks · ${data.geo.measured_weight ?? 100} of 100 points measured` : "Historical formula · includes AI answers when available"}
             score={data.geo.score}
             grade={data.geo.grade}
             previousScore={data.previous?.geo}
@@ -738,35 +739,40 @@ function OverviewTab({
           />
         </div>
 
-        {/* Row 2: Four headline cards */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <section className="rounded-xl border border-[#ececec] bg-white px-5 py-4">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-[17px] font-bold">AI performance <span className="ml-1 text-sm font-normal text-[#4a5560]">· {monthLabel(data.month)}</span></h2>
+            <Link href={`/${slug}/llm`} className="text-sm font-semibold text-[#00776f]">Open LLM visibility →</Link>
+          </div>
+          {ai ? (
+            <>
+              <dl className="my-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                {[
+                  ["AI visibility", pct(ai.visibility_rate * 100)],
+                  ["Citation rate", pct(100 * ai.citations / ai.responses)],
+                  ["Brand mentions", `${ai.mentions} of ${ai.responses}`],
+                  ["Share of voice", ai.share_pct == null ? "—" : pct(ai.share_pct)],
+                ].map(([label, value]) => (
+                  <div key={label}>
+                    <dt className="text-xs font-medium text-[#4a5560]">{label}</dt>
+                    <dd className="text-2xl font-bold tabular-nums">{value}</dd>
+                  </div>
+                ))}
+              </dl>
+              <p className="text-xs text-[#4a5560]">{ai.responses} eligible answers across {ai.runs} completed {ai.runs === 1 ? "run" : "runs"}. Visibility counts mentions or citations. Share of voice uses all brand mentions.</p>
+            </>
+          ) : <p className="mt-2 text-sm text-[#4a5560]">No eligible LLM answers for this month.</p>}
+          {data.geo.version === 2 && <p className="mt-1 text-xs text-[#4a5560]">AI performance is separate from both technical scores.</p>}
+        </section>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <HeadlineCard
-            eyebrow="Healthy pages"
-            value={healthyPages.toLocaleString("en-US")}
-            ofTotal={`of ${totalCrawled.toLocaleString("en-US")} crawled`}
-            pct={healthyPct}
-            barColor={overviewColor(healthyPct)}
-            note={`${healthyPct}% have zero open SEO or GEO issues`}
-          />
-          <HeadlineCard
-            eyebrow="AI answers citing you"
-            value={answersTotal > 0 ? String(answersCited) : "—"}
-            ofTotal={answersTotal > 0 ? `of ${answersTotal} answers` : "No LLM run yet"}
-            pct={citedPct}
-            barColor={answersTotal > 0 ? overviewColor(citedPct) : "#d3d7d9"}
-            note={answersTotal > 0 ? `${citedPct}% citation rate across prompts` : "Run LLM visibility to measure"}
-          />
-          <HeadlineCard
-            eyebrow="Brand known by AI"
-            value={data.geo.answers ? String(platformsNaming.length) : "—"}
-            ofTotal={data.geo.answers ? `of ${platformsTotal} platforms` : "No LLM run yet"}
-            pct={brandPct}
-            barColor={data.geo.answers ? overviewColor(brandPct) : "#d3d7d9"}
-            note={
-              platformsNaming.length > 0
-                ? platformsNaming.join(", ")
-                : "ChatGPT, Claude, Gemini, Perplexity"
-            }
+            eyebrow="Crawl coverage"
+            value={checked == null ? "—" : String(checked)}
+            ofTotal={checked == null ? "Historical crawl" : `of ${totalCrawled.toLocaleString("en-US")} addresses checked`}
+            pct={checked && totalCrawled ? 100 * checked / totalCrawled : 0}
+            barColor="#00a99d"
+            note={links?.unknown == null ? "Detailed coverage unavailable for this crawl" : `${links.total} internal links checked · ${links.unknown} untested${unknown ? ` · AI access unknown on ${unknown} pages` : ""}`}
           />
           <HeadlineCard
             eyebrow="Fix progress"
@@ -1102,14 +1108,14 @@ function SplitView({ client, result, data }: { client: Client; result: ShRespons
           <div className="flex flex-wrap items-center gap-3">
             <ScoreCard
               label="SEO health"
-              question="Is the site sound for search?"
+              question={data.seo.measured_weight != null ? `Technical checks · ${data.seo.measured_weight} of 100 points measured` : "Is the site sound for search?"}
               score={data.seo.score}
               grade={data.seo.grade}
               gainAvailable={totalSeoGain}
             />
             <ScoreCard
               label="GEO readiness"
-              question="Can AI answers read and cite it?"
+              question={data.geo.version === 2 ? `Technical checks · ${data.geo.measured_weight ?? 100} of 100 points measured` : "Historical formula · includes AI answers when available"}
               score={data.geo.score}
               grade={data.geo.grade}
               gainAvailable={totalGeoGain}
@@ -1120,6 +1126,7 @@ function SplitView({ client, result, data }: { client: Client; result: ShRespons
 
       {view === "overview" ? (
         <OverviewTab
+          slug={client.slug}
           data={data}
           toFix={toFix}
           issueStatus={issueStatus}

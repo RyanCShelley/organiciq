@@ -14,8 +14,8 @@ from app.models.client import Client
 from app.services import site_health
 
 
-def _delta(now: int, was: int | None) -> int | None:
-    return None if was is None else now - was
+def _delta(now: int | None, was: int | None) -> int | None:
+    return None if now is None or was is None else now - was
 
 
 def build(db: Session, client: Client, month: str) -> dict[str, Any] | None:

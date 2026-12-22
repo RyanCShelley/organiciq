@@ -23,8 +23,9 @@ import httpx
 
 from app.services.jobs import check_stop
 
-from app.core.urls import normalize_path_prefix, normalize_url, url_in_scope
-from app.ingestion.crawler.parse import ParsedPage, is_page_url, parse_page
+from app.core.urls import normalize_path_prefix, url_in_scope
+from app.ingestion.crawler.identity import crawl_key
+from app.ingestion.crawler.parse import ParsedPage, is_page_url, parse_page, search_robots_tag
 from app.ingestion.crawler.safe_http import PublicOnlyTransport
 
 logger = logging.getLogger("organiciq.crawler")
@@ -312,7 +313,7 @@ class CrawledPage:
             return False
         if self.blocked_by_robots:
             return False
-        return not (self.parsed is not None and self.parsed.meta_noindex)
+        return not (self.parsed is not None and (self.parsed.meta_noindex or self.parsed.says_not_found))
 
 
 @dataclass
@@ -356,6 +357,9 @@ class CrawlResult:
     #: `Crawl-delay` from robots.txt, when the site declares one.
     crawl_delay: float | None = None
     links: list[InternalLink] = field(default_factory=list)
+    # Sparse per-page exceptions. None denotes a run predating this measurement.
+    search_blocked: dict[str, list[str]] | None = None
+    search_unknown: list[str] = field(default_factory=list)
 
 
 def page_limit_for(client_limit: int | None) -> int:
@@ -451,8 +455,10 @@ async def _load_robots(client: httpx.AsyncClient, root: str) -> tuple[robotparse
     except httpx.HTTPError as exc:
         logger.info("robots.txt unreachable for %s: %s", root, exc)
         raise RobotsUnreachable(str(exc)) from exc
-    if status_code >= 400:
+    if status_code in (404, 410):
         return None, []
+    if status_code >= 400:
+        raise RobotsUnreachable(f"robots.txt returned HTTP {status_code}")
 
     # Some servers answer every unknown path with the site's HTML. Parsing that
     # as robots.txt is garbage in, and reports a robots file that is not there.
@@ -462,10 +468,12 @@ async def _load_robots(client: httpx.AsyncClient, root: str) -> tuple[robotparse
         line.strip().lower().startswith(("user-agent:", "disallow:", "allow:", "sitemap:"))
         for line in text.splitlines()
     )
-    if "html" in content_type or not looks_like_robots:
-        logger.info("robots.txt at %s is not a robots file; treating it as absent", root)
+    if "html" in content_type or "<html" in text[:200].lower():
+        raise RobotsUnreachable("robots.txt returned HTML")
+    if not looks_like_robots:
         return None, []
 
+    parser.set_url(urljoin(root, "/robots.txt"))
     parser.parse(text.splitlines())
     sitemaps = [
         line.split(":", 1)[1].strip()
@@ -498,6 +506,7 @@ async def _load_sitemap_urls(
     budget: int,
     scope: str | None = None,
     failures: list[tuple[str, str]] | None = None,
+    request_urls: dict[str, str] | None = None,
 ) -> dict[str, date | None]:
     """URLs listed in the sitemaps, following index files one level down.
 
@@ -559,14 +568,18 @@ async def _load_sitemap_urls(
                 queue.append(value)
             else:
                 parts = urlsplit(value)
+                key = crawl_key(value)
                 if (
-                    parts.hostname
+                    key and parts.scheme in ("http", "https")
+                    and parts.hostname and parts.username is None
                     and _same_site(host, parts.hostname)
                     and is_page_url(value)
-                    and url_in_scope(normalize_url(value), scope)
+                    and url_in_scope(key, scope)
                 ):
                     node = children.get("lastmod")
-                    found[normalize_url(value)] = _sitemap_date(
+                    if request_urls is not None:
+                        request_urls.setdefault(key, urldefrag(value)[0])
+                    found[key] = _sitemap_date(
                         node.text if node is not None else None
                     )
             if len(found) >= budget:
@@ -641,6 +654,7 @@ async def crawl_site(
         declared_sitemaps = bool(sitemap_locations) or bool(sitemap_url)
         if sitemap_url:
             sitemap_locations = [sitemap_url, *sitemap_locations]
+        request_urls: dict[str, str] = {}
         result.sitemap_urls = await _load_sitemap_urls(
             client,
             sitemap_locations,
@@ -648,6 +662,7 @@ async def crawl_site(
             budget=page_limit * 4,
             scope=scope,
             failures=result.sitemap_failures,
+            request_urls=request_urls,
         )
 
         # Nothing declared, or what was declared yielded nothing: try the usual
@@ -667,6 +682,7 @@ async def crawl_site(
                         host=host,
                         budget=page_limit * 4,
                         scope=scope,
+                        request_urls=request_urls,
                     )
                     if found:
                         result.sitemap_urls |= found
@@ -683,10 +699,11 @@ async def crawl_site(
 
         # Sitemap URLs are seeded alongside the root: a page nothing links to is
         # exactly the kind of page worth knowing about.
-        queue: list[str] = [*roots, *sorted(result.sitemap_urls)]
-        queued: set[str] = {normalize_url(base) for base in roots} | set(
-            result.sitemap_urls
-        )
+        seeds = {crawl_key(base): base for base in roots}
+        for key in sorted(result.sitemap_urls):
+            seeds.setdefault(key, request_urls[key])
+        queue = list(seeds.values())
+        queued = set(seeds)
         inbound: dict[str, int] = {}
         edges: dict[tuple[str, str], InternalLink] = {}
         pages: dict[str, CrawledPage] = {}
@@ -694,21 +711,27 @@ async def crawl_site(
         # The pages something vouches for: the roots and what the sitemaps list.
         expected_urls = set(queued)
 
+        # Each origin owns its robots file, including subdomains reached by a
+        # link or redirect. Concurrent requests for the same file share a read.
+        policies = _RobotsCache(client, root, robots, result.robots_txt_error is not None)
+
         async def fetch_one(url: str) -> CrawledPage:
             async with semaphore:
+                policy = await policies.get(url)
                 return await _fetch_page(
                     client,
                     url,
-                    robots if respect_robots else None,
+                    policy if respect_robots else None,
                     throttle,
-                    normalize_url(url) in expected_urls,
+                    crawl_key(url) in expected_urls,
+                    policies=policies if respect_robots else None,
                 )
 
         while queue and len(pages) < page_limit:
             check_stop()
-            batch = queue[: max(1, concurrency)]
+            batch = queue[: min(page_limit - len(pages), max(1, concurrency))]
             del queue[: len(batch)]
-            batch = [u for u in batch if normalize_url(u) not in pages]
+            batch = [u for u in batch if crawl_key(u) not in pages]
             if not batch:
                 continue
 
@@ -722,26 +745,29 @@ async def crawl_site(
                 pages[page.normalized_url] = page
 
                 if page.redirect_url:
-                    target = normalize_url(page.redirect_url)
+                    target = crawl_key(page.redirect_url)
                     if (
-                        target != page.normalized_url
+                        target and _same_site(host, urlsplit(page.redirect_url).hostname or "")
+                        and target != page.normalized_url
                         and target not in queued
                         and url_in_scope(target, scope)
                     ):
                         queued.add(target)
                         queue.append(page.redirect_url)
 
-                if page.parsed is None:
+                if page.parsed is None or not 200 <= (page.status_code or 0) < 300:
                     continue
                 for link in page.parsed.internal_links:
-                    key = normalize_url(link.target)
-                    inbound[key] = inbound.get(key, 0) + 1
+                    key = crawl_key(link.target)
+                    if not key or not url_in_scope(key, scope) or not _same_site(host, urlsplit(key).hostname or ""):
+                        continue
                     # Links are deduped per page by absolute URL, but `/x` and
                     # `/x/` normalize to one target — so merge again on the
                     # normalized pair, which is the grain we store.
                     edge_key = (page.normalized_url, key)
                     existing_edge = edges.get(edge_key)
                     if existing_edge is None:
+                        inbound[key] = inbound.get(key, 0) + 1
                         edges[edge_key] = InternalLink(
                             from_url=page.normalized_url,
                             to_url=key,
@@ -756,11 +782,7 @@ async def crawl_site(
                             existing_edge.anchor = link.anchor or existing_edge.anchor
                         elif not existing_edge.anchor:
                             existing_edge.anchor = link.anchor
-                    if (
-                        key not in queued
-                        and len(queued) < page_limit * 4
-                        and url_in_scope(key, scope)
-                    ):
+                    if key not in queued and len(queued) < page_limit * 4:
                         queued.add(key)
                         queue.append(link.target)
 
@@ -791,7 +813,16 @@ async def crawl_site(
             if not edge.is_template:
                 editorial[edge.to_url] = editorial.get(edge.to_url, 0) + 1
 
+        result.search_blocked = {}
         for key, page in pages.items():
+            if page.indexable:
+                policy = await policies.get(page.raw_url)
+                if policies.unknown(page.raw_url):
+                    result.search_unknown.append(key)
+                elif policy is not None:
+                    blocked = [bot for bot in SEARCH_BOTS if not policy.can_fetch(bot, page.raw_url)]
+                    if blocked:
+                        result.search_blocked[key] = blocked
             page.inbound_internal_links = inbound.get(key, 0)
             page.inbound_editorial_links = editorial.get(key, 0)
             page.in_sitemap = key in result.sitemap_urls
@@ -835,9 +866,9 @@ async def crawl_site(
                 "settled at %.2fs between requests",
                 host, throttle.delay,
             )
-        # Only edges between pages we actually crawled: an edge to a URL we never
-        # fetched cannot be reasoned about and would bloat the table.
-        result.links = [e for e in all_edges if e.to_url in crawled]
+        # Keep discovered targets for coverage. Only known outcomes may be
+        # counted as healthy or broken. The pipeline bounds stored edges.
+        result.links = all_edges
 
     return result
 
@@ -861,11 +892,38 @@ def _blocked_resource_count(
     blocked = 0
     for resource in parsed.resource_urls:
         parts = urlsplit(resource)
-        if parts.netloc and root.netloc and parts.netloc != root.netloc:
+        if root.netloc and (parts.scheme, parts.netloc) != (root.scheme, root.netloc):
             continue
         if not robots.can_fetch(USER_AGENT, resource):
             blocked += 1
     return blocked
+
+
+SEARCH_BOTS = ("OAI-SearchBot", "PerplexityBot")
+
+
+class _RobotsCache:
+    def __init__(self, client: httpx.AsyncClient, root: str, policy: robotparser.RobotFileParser | None, failed: bool):
+        self.client = client
+        origin = urljoin(root, "/robots.txt")
+        self.policies = {origin: policy}
+        self.errors = {origin} if failed else set()
+        self.locks: dict[str, asyncio.Lock] = {}
+
+    def unknown(self, url: str) -> bool:
+        return urljoin(url, "/robots.txt") in self.errors
+
+    async def get(self, url: str) -> robotparser.RobotFileParser | None:
+        origin = urljoin(url, "/robots.txt")
+        if origin not in self.policies:
+            async with self.locks.setdefault(origin, asyncio.Lock()):
+                if origin not in self.policies:
+                    try:
+                        self.policies[origin], _ = await _load_robots(self.client, origin)
+                    except RobotsUnreachable:
+                        self.policies[origin] = None
+                        self.errors.add(origin)
+        return self.policies[origin]
 
 
 async def _fetch_page(
@@ -874,6 +932,8 @@ async def _fetch_page(
     robots: robotparser.RobotFileParser | None,
     throttle: Throttle | None = None,
     expected: bool = False,
+    *,
+    policies: _RobotsCache | None = None,
 ) -> CrawledPage:
     """Fetch one page, under our own name only.
 
@@ -884,7 +944,7 @@ async def _fetch_page(
     three-word error page. A refused page nothing vouches for keeps its
     status: /wp-admin answering 401 is the site working.
     """
-    page = await _fetch_page_once(client, url, robots, throttle)
+    page = await _fetch_page_once(client, url, robots, throttle, policies=policies)
     if page.refused_status is None:
         return page
 
@@ -908,8 +968,10 @@ async def _fetch_page_once(
     url: str,
     robots: robotparser.RobotFileParser | None,
     throttle: Throttle | None,
+    *,
+    policies: _RobotsCache | None = None,
 ) -> CrawledPage:
-    normalized = normalize_url(url)
+    normalized = crawl_key(url)
 
     if robots is not None and not robots.can_fetch(USER_AGENT, url):
         return CrawledPage(
@@ -1013,6 +1075,14 @@ async def _fetch_page_once(
                         fetch_error="redirect loop or too many hops",
                         parsed=None,
                     )
+                if policies is not None:
+                    robots = await policies.get(target)
+                if robots is not None and not robots.can_fetch(USER_AGENT, target):
+                    return CrawledPage(
+                        raw_url=url, normalized_url=normalized, status_code=first_status,
+                        redirect_url=first_redirect, redirect_count=hops, blocked_by_robots=True,
+                        fetch_error="redirect target disallowed by robots.txt", parsed=None,
+                    )
                 visited.add(target)
                 current = target
                 continue
@@ -1051,24 +1121,34 @@ async def _fetch_page_once(
     served_ok = 200 <= response.status_code < 300
     is_page = not (served_ok and content_type and "html" not in content_type)
     parsed = None
-    if "html" in content_type and served_ok:
+    if is_page and served_ok:
         body = response.text[:MAX_BODY_BYTES]
         try:
-            parsed = parse_page(
-                url=str(response.url),
-                body=body,
-                headers={k.lower(): v for k, v in response.headers.items()},
+            headers = {k.lower(): v for k, v in response.headers.items()}
+            # A user-agent prefix scopes one header field, not later fields.
+            headers["x-robots-tag"] = ", ".join(
+                rule for value in response.headers.get_list("x-robots-tag")
+                if (rule := search_robots_tag(value))
             )
+            parsed = parse_page(url=str(response.url), body=body, headers=headers)
         except Exception as exc:  # noqa: BLE001 — one unparseable page must not end the crawl
             logger.info("could not parse %s: %s", current, exc)
+            # Unknown content must not turn into an indexable blank page
+            # with missing metadata, schema, and conversion findings.
+            return CrawledPage(
+                raw_url=url, normalized_url=normalized,
+                status_code=first_status if hops and crawl_key(current) != normalized else None,
+                redirect_url=first_redirect, redirect_count=hops, blocked_by_robots=False,
+                fetch_error="could not parse HTML", parsed=None,
+            )
 
     final_url = str(response.url)
-    # A redirect that lands on the same normalized URL is a slash, case or www
+    # A redirect that lands on the same normalized URL is a slash, tracking or www
     # variant — the two are one page, and the row has to describe the one that
     # serves. Recording the 301 here is precisely the defect that started this:
     # Search Console demand joins on the normalized key and would land on a row
     # marked non-indexable for a page that returns 200.
-    cosmetic_redirect = hops > 0 and normalize_url(final_url) == normalized
+    cosmetic_redirect = hops > 0 and crawl_key(final_url) == normalized
 
     return CrawledPage(
         raw_url=final_url if cosmetic_redirect else url,
@@ -1080,7 +1160,8 @@ async def _fetch_page_once(
         redirect_count=hops,
         blocked_by_robots=False,
         fetch_error=None,
-        parsed=parsed,
+        # Redirect sources must not inherit destination schema or text.
+        parsed=parsed if not hops or cosmetic_redirect else None,
         is_page=is_page,
         blocked_resources=_blocked_resource_count(parsed, robots),
         refused_status=(

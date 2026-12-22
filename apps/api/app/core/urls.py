@@ -230,3 +230,13 @@ def public_host_or_error(value: str | None) -> str | None:
     if not ip.is_global or ip.is_multicast:
         return f"{host} is a private or reserved address"
     return None
+
+
+_PAGINATION = re.compile(r"(^|/)(page/\d+|page-\d+|p/\d+)/?$", re.I)
+_PAGINATION_QUERY = re.compile(r"(^|&)(page|paged|pg|p)=\d+(&|$)", re.I)
+
+
+def is_pagination(url: str) -> bool:
+    """A numbered page of a list (/author/x/page/2, ?page=3): it repeats its list's template, so it is not judged on its own."""
+    parts = urlsplit(url or "")
+    return bool(_PAGINATION.search(parts.path) or _PAGINATION_QUERY.search(parts.query))
