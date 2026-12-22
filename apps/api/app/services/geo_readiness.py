@@ -65,6 +65,56 @@ def _signal(key: str, values: list[float], note: str, items: list[dict], **detai
     }
 
 
+def _site_organizations(page: Page) -> list[dict]:
+    """Use publisher and business declarations, excluding organizations merely mentioned.
+
+    A JSON-LD graph can put an organization directly inside mentions or reference
+    a standalone node by @id. A publisher can also be mentioned on its own page.
+    """
+    standalone: list[dict] = []
+    owners: list[dict] = []
+    mentioned_ids: set[str] = set()
+    owner_ids: set[str] = set()
+
+    def node_id(node: dict) -> str:
+        ref = node.get("@id")
+        if isinstance(ref, str) and ref.strip():
+            try:
+                return urljoin(page.url, ref)
+            except ValueError:
+                pass
+        return ""
+
+    def visit(value: Any, role: str = "@graph") -> None:
+        if isinstance(value, list):
+            for item in value:
+                visit(item, role)
+        elif isinstance(value, dict):
+            if role in ("mentions", "citation"):
+                if ref := node_id(value):
+                    mentioned_ids.add(ref)
+                return
+            types = schema_audit._types(value)
+            if role in ("publisher", "copyrightHolder", "provider"):
+                if ref := node_id(value):
+                    owner_ids.add(ref)
+                if types & schema_audit._ORG_TYPES:
+                    owners.append(value)
+            elif role == "@graph" and types & schema_audit._ORG_TYPES:
+                standalone.append(value)
+            for key, child in value.items():
+                if key == "@context":
+                    continue
+                if key == "mainEntity" and "AboutPage" in types:
+                    visit(child, "publisher")
+                else:
+                    visit(child, key)
+
+    visit(page.blocks)
+    excluded = mentioned_ids - owner_ids
+    return owners + [node for node in standalone if node_id(node) not in excluded]
+
+
 def _entity(pages: list[Page], *, single: bool) -> dict:
     # A site's Organization can be declared once, usually on its homepage.
     # Inspect parsed properties only, never source strings from malformed blocks.
@@ -81,9 +131,7 @@ def _entity(pages: list[Page], *, single: bool) -> dict:
         if not title or not description:
             items.append(_issue(p.url, "Missing " + " and ".join(k for k, v in (("title", title), ("description", description)) if not v) + ".",
                                 "Identify the page and its subject in the title and meta description."))
-        for node in schema_audit._nodes(p.blocks):
-            if not schema_audit._types(node) & schema_audit._ORG_TYPES:
-                continue
+        for node in _site_organizations(p):
             org_url = schema_audit._text(node.get("url") or node.get("@id"))
             try:
                 if org_url and schema_audit._host(urljoin(p.url, org_url)) != schema_audit._host(p.url):

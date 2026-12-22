@@ -19,7 +19,9 @@ import {
   type UnifiedFix,
 } from "@/lib/site-health-fixes";
 
-type FixStatus = "sent" | "done";
+import { confirmTaskAction } from "@/app/(app)/[clientSlug]/engine/actions";
+import { WORK_PRIORITIES, WORK_ROLES, type EngineTask, type WorkPriority, type WorkRole } from "@/lib/engine";
+import { defaults, draftFinding, existingTask, planFindings, strategyCheck, type Finding } from "@/lib/site-health-plan";
 
 const shortPath = (url: string) => url.replace(/^https?:\/\/[^/]+/, "") || "/";
 const shortDay = (iso: string) =>
@@ -125,25 +127,101 @@ function GainPills({
       ) : null}
       {owner ? (
         <span className={`rounded-full bg-[#f1f3f4] font-semibold text-[#4a5560] ${pad}`}>
-          {size === "md" ? `Owner: ${owner}` : owner}
+          {size === "md" ? `Suggested · ${owner}` : owner}
         </span>
       ) : null}
     </div>
   );
 }
 
-function StatusBadge({ status, awaitingCrawl }: { status: FixStatus; awaitingCrawl: boolean }) {
-  if (status === "sent") {
-    return (
-      <span className="rounded-full bg-[#eef0f1] px-2 py-0 text-[10px] font-semibold text-[#4a5560]">
-        Sent to Teamwork
-      </span>
-    );
-  }
+type PlanContext = {
+  client: Client;
+  month: string;
+  data: ShData;
+  tasks: EngineTask[] | null;
+  findings: Finding[];
+  onSaved: (task: EngineTask) => void;
+};
+
+function PlanPicker({ plan, fixId, page, scope }: {
+  plan: PlanContext; fixId?: string; page?: string; scope?: "all" | "seo" | "geo";
+}) {
+  const options = plan.findings.filter(f => fixId ? f.fixId === fixId :
+    !f.siteWide && f.page === page && (scope === "all" || f.issues.some(i => i.source === scope)));
+  const [index, setIndex] = useState(0);
+  const selected = options[index] ?? options[0];
   return (
-    <span className="rounded-full bg-[#c6f2ed] px-2 py-0 text-[10px] font-semibold text-[#00665f]">
-      {awaitingCrawl ? "Marked fixed · awaiting crawl" : "Fixed ✓"}
-    </span>
+    <div className="mt-4 rounded-xl border border-[#bfe9e4] bg-[#f4fbfa] p-4 text-[13px] text-[#223540]">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <strong>Work plan · {monthLabel(plan.month)}</strong>
+        <Link href={`/${plan.client.slug}/engine#plan`} className="font-semibold text-[#00665f] underline underline-offset-2">Open plan →</Link>
+      </div>
+      {!plan.tasks ? <p role="alert">Plan unavailable. Reload before approving work.</p> :
+        !selected ? <p>No matching evidence in this crawl. Check the affected URLs before assigning work.</p> : (
+          <>
+            <select aria-label={fixId ? "Affected page" : "Finding"} value={index} onChange={e => setIndex(Number(e.target.value))}
+              className="mt-3 w-full rounded-lg border border-[#d3d7d9] bg-white p-2">
+              {options.map((f, i) => <option key={i} value={i}>
+                {fixId ? (f.siteWide ? "Site-wide · " : "") + f.page : f.issues[0].label}
+                {existingTask(plan.tasks ?? [], f) ? " · In plan" : ""}
+              </option>)}
+            </select>
+            <PlanApproval key={JSON.stringify([selected.page, selected.rule])} plan={plan} finding={selected} />
+          </>
+        )}
+    </div>
+  );
+}
+
+function PlanApproval({ plan, finding }: { plan: PlanContext; finding: Finding }) {
+  const initial = defaults(finding);
+  const review = strategyCheck(finding);
+  const [role, setRole] = useState(initial.role);
+  const [priority, setPriority] = useState(initial.priority);
+  const [pending, start] = useTransition();
+  const [error, setError] = useState("");
+  const task = existingTask(plan.tasks ?? [], finding);
+  const draft = draftFinding(finding, plan.data.crawl_date, role, priority);
+  const approve = () => start(async () => {
+    setError("");
+    try {
+      const result = await confirmTaskAction(plan.client.id, plan.month, draft);
+      if (result.ok) plan.onSaved(result.value);
+      else setError(result.error);
+    } catch {
+      setError("Could not confirm the save. Reload the plan before trying again.");
+    }
+  });
+  if (task) return (
+    <p className="mt-2" role="status">
+      <strong>{task.status === "shipped" ? "Shipped · check the next crawl" :
+        task.teamwork_removed ? "Removed from Teamwork" : task.teamwork_task_id ? "Sent to Teamwork" : "Approved in plan"}</strong>
+      {" · "}{task.owner_role} · {task.priority} priority · {monthLabel(task.month)}
+    </p>
+  );
+  return (
+    <>
+      <p className="mt-2 whitespace-pre-line break-words">{draft.why}</p>
+      {draft.steps.map(step => <p className="mt-1 break-words" key={step}>{step}</p>)}
+      {review && <p className="mt-3"><strong>Strategy review</strong> · {review}</p>}
+      <div className="mt-3 flex flex-wrap items-end gap-3">
+        <label className="flex flex-col gap-1">Responsible team
+          <select className="rounded-lg border border-[#d3d7d9] bg-white p-2" disabled={pending} value={role} onChange={e => setRole(e.target.value as WorkRole)}>
+            {WORK_ROLES.map(r => <option key={r}>{r}</option>)}
+          </select>
+        </label>
+        <label className="flex flex-col gap-1">Priority
+          <select className="rounded-lg border border-[#d3d7d9] bg-white p-2" disabled={pending} value={priority} onChange={e => setPriority(e.target.value as WorkPriority)}>
+            {WORK_PRIORITIES.map(p => <option key={p}>{p}</option>)}
+          </select>
+        </label>
+        <button type="button" onClick={approve} disabled={pending} className="cursor-pointer rounded-full bg-[#223540] px-4 py-2 font-semibold text-white disabled:opacity-60">
+          {pending ? "Saving…" : "Approve for plan"}
+        </button>
+      </div>
+      <p className="mt-2 text-xs">Assign a person and send to Teamwork from the plan.</p>
+      {error && <p role="alert" className="mt-2 text-red-800">{error}</p>}
+    </>
   );
 }
 
@@ -232,32 +310,15 @@ function AffectedGroupCard({ group, fixId }: { group: FixGroup; fixId: string })
 
 function FixDetailPane({
   fix,
-  status,
+  plan,
   copied,
-  onAdvanceStatus,
   onCopySteps,
 }: {
   fix: UnifiedFix;
-  status: FixStatus | undefined;
+  plan: PlanContext;
   copied: boolean;
-  onAdvanceStatus: () => void;
   onCopySteps: () => void;
 }) {
-  const isDone = status === "done";
-  const isSent = status === "sent";
-  const btnLabel = isDone
-    ? fix.affected > 0
-      ? "Marked fixed · awaiting crawl"
-      : "Fixed ✓"
-    : isSent
-      ? "Mark as fixed"
-      : "Send to Teamwork";
-  const btnClass = isDone
-    ? "bg-[#c6f2ed] text-[#00665f] cursor-default"
-    : isSent
-      ? "bg-[#00a99d] text-white hover:bg-[#008077]"
-      : "bg-[#223540] text-white hover:opacity-90";
-
   return (
     <div className="min-w-0 flex-1 overflow-y-auto bg-[#f6f7f7]">
       <div className="border-b border-[#e8e8e8] bg-white px-7 py-4.5">
@@ -270,14 +331,6 @@ function FixDetailPane({
             <p className="mt-0.5 max-w-[640px] text-sm text-[#4a5560]">{fix.problem}</p>
           </div>
           <div className="flex flex-none flex-col items-end gap-2">
-            <button
-              type="button"
-              disabled={isDone}
-              onClick={onAdvanceStatus}
-              className={`cursor-pointer rounded-full px-4 py-2 text-[13px] font-semibold transition-opacity ${btnClass}`}
-            >
-              {btnLabel}
-            </button>
             <div className="flex items-center gap-3">
               {fix.toolLink ? (
                 <Link
@@ -297,6 +350,7 @@ function FixDetailPane({
             </div>
           </div>
         </div>
+        <PlanPicker key={fix.id} plan={plan} fixId={fix.id} />
       </div>
 
       <div className="space-y-3.5 px-7 py-4.5 pb-8">
@@ -329,15 +383,13 @@ function PageDetailPane({
   page,
   scope,
   clientSlug,
-  sent,
-  onSendPage,
+  plan,
   onOpenFix,
 }: {
   page: ShPageEntry;
   scope: "all" | "seo" | "geo";
   clientSlug: string;
-  sent: boolean;
-  onSendPage: () => void;
+  plan: PlanContext;
   onOpenFix: (fixId: string) => void;
 }) {
   const items = scope === "all" ? page.issues : page.issues.filter((i) => i.source === scope);
@@ -372,16 +424,8 @@ function PageDetailPane({
           >
             Check this page now
           </Link>
-          <button
-            type="button"
-            onClick={onSendPage}
-            className={`flex-none cursor-pointer rounded-full px-4 py-2 text-[13px] font-semibold text-white transition-opacity ${
-              sent ? "bg-[#00a99d]" : "bg-[#223540] hover:opacity-90"
-            }`}
-          >
-            {sent ? "Sent to Teamwork ✓" : "Send page fixes to Teamwork"}
-          </button>
         </div>
+        <PlanPicker key={page.url + scope} plan={plan} page={page.url} scope={scope} />
       </div>
 
       <div className="space-y-2.5 px-7 py-4.5 pb-8">
@@ -629,14 +673,14 @@ function OverviewTab({
   slug,
   data,
   toFix,
-  issueStatus,
+  plan,
   onSelectFix,
   onOpenFixes,
 }: {
   slug: string;
   data: ShData;
   toFix: UnifiedFix[];
-  issueStatus: Record<string, FixStatus>;
+  plan: PlanContext;
   onSelectFix: (fixId: string) => void;
   onOpenFixes: () => void;
 }) {
@@ -689,11 +733,10 @@ function OverviewTab({
   const unknown = Number(access?.detail?.unknown ?? 0);
   const pct = (n: number) => `${Number(n.toFixed(1))}%`;
 
-  const doneCount = toFix.filter((f) => issueStatus[f.id] === "done").length;
-  const sentCount = toFix.filter((f) => issueStatus[f.id] === "sent").length;
-  const progressPct = toFix.length > 0 ? Math.round(((doneCount + sentCount * 0.5) / toFix.length) * 100) : 100;
-
-  const owners: FixOwner[] = ["Developer", "Content", "SEO"];
+  const planned = plan.findings.flatMap(f => existingTask(plan.tasks ?? [], f) ?? []);
+  const sentCount = planned.filter(t => t.teamwork_task_id && !t.teamwork_removed).length;
+  const progressPct = plan.findings.length ? Math.round(100 * planned.length / plan.findings.length) : 0;
+  const owners = WORK_ROLES;
   const ownerStats = owners.map((owner) => {
     const list = toFix.filter((f) => f.owner === owner);
     const seoPts = +list.reduce((a, f) => a + (f.seo?.gain ?? 0), 0).toFixed(1);
@@ -775,16 +818,16 @@ function OverviewTab({
             note={links?.unknown == null ? "Detailed coverage unavailable for this crawl" : `${links.total} internal links checked · ${links.unknown} untested${unknown ? ` · AI access unknown on ${unknown} pages` : ""}`}
           />
           <HeadlineCard
-            eyebrow="Fix progress"
-            value={`${doneCount} fixed`}
-            ofTotal={`· ${sentCount} in Teamwork`}
+            eyebrow="Work plan"
+            value={plan.tasks ? `${planned.length} approved` : "Unavailable"}
+            ofTotal={plan.tasks ? `· ${sentCount} in Teamwork` : ""}
             pct={progressPct}
             barColor="#00a99d"
-            note={`${toFix.length} open fixes tracked for ${monthLabel(data.month)}`}
+            note={`${plan.findings.length} findings in this crawl · includes any open work carried forward`}
           />
         </div>
 
-        {/* Row 3: Start with these 3 (1.6fr) + Points by owner (1fr) */}
+        {/* Row 3: Start with these 3 (1.6fr) + Points by suggested team (1fr) */}
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.6fr_1fr]">
           <div className="rounded-xl border border-[#ececec] bg-white p-5">
             <div className="flex items-baseline justify-between gap-3">
@@ -841,7 +884,7 @@ function OverviewTab({
           <div className="flex flex-col justify-between rounded-xl border border-[#ececec] bg-white p-5">
             <div>
               <h2 className="font-[var(--font-heading)] text-[17px] font-bold text-[#0a0c0f]">
-                Points by owner
+                Points by suggested team
               </h2>
               <p className="text-xs text-[#4a5560]">Where the available score recovery sits</p>
 
@@ -883,7 +926,9 @@ function OverviewTab({
   );
 }
 
-function SplitView({ client, result, data }: { client: Client; result: ShResponse; data: ShData }) {
+type PlanProps = { month: string; tasks: EngineTask[] | null };
+
+function SplitView({ client, result, data, initial }: { initial: PlanProps; client: Client; result: ShResponse; data: ShData }) {
   const router = useRouter();
   const { toFix, passing, totalSeoGain, totalGeoGain } = useMemo(
     () => buildUnifiedFixes(data, client.slug),
@@ -898,45 +943,23 @@ function SplitView({ client, result, data }: { client: Client; result: ShRespons
   const [selectedPageUrl, setSelectedPageUrl] = useState<string>(byPage[0]?.url ?? "");
   const [query, setQuery] = useState("");
   const [passingOpen, setPassingOpen] = useState(false);
-  const [issueStatus, setIssueStatus] = useState<Record<string, FixStatus>>({});
-  const [pageSent, setPageSent] = useState<Record<string, boolean>>({});
+  const [saved, setSaved] = useState<EngineTask[]>([]);
+  const findings = useMemo(() => planFindings(data, client.domain), [data, client.domain]);
+  const plan: PlanContext = {
+    client, data, findings, month: initial.month,
+    tasks: initial.tasks && [...initial.tasks, ...saved.filter(t => !initial.tasks?.some(x => t.id === x.id))],
+    onSaved: task => { setSaved(prev => [...prev, task]); router.refresh(); },
+  };
   const [copied, setCopied] = useState(false);
   const [crawlPending, startCrawl] = useTransition();
   const [crawlMsg, setCrawlMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const storageKey = `organiciq:site-health:${client.id}:${data.month}`;
-
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem(storageKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as { issueStatus?: Record<string, FixStatus>; pageSent?: Record<string, boolean> };
-        setIssueStatus(parsed.issueStatus ?? {});
-        setPageSent(parsed.pageSent ?? {});
-      } else {
-        setIssueStatus({});
-        setPageSent({});
-      }
-    } catch {
-      setIssueStatus({});
-      setPageSent({});
-    }
-  }, [storageKey]);
 
   useEffect(() => {
     return () => {
       if (copyTimer.current) clearTimeout(copyTimer.current);
     };
   }, []);
-
-  const persistState = (nextIssueStatus: Record<string, FixStatus>, nextPageSent: Record<string, boolean>) => {
-    try {
-      localStorage.setItem(storageKey, JSON.stringify({ issueStatus: nextIssueStatus, pageSent: nextPageSent }));
-    } catch {
-      // Ignore storage quota errors
-    }
-  };
 
   const visibleFixes = useMemo(
     () =>
@@ -962,20 +985,6 @@ function SplitView({ client, result, data }: { client: Client; result: ShRespons
 
   const activeFix = visibleFixes.find((f) => f.id === selectedFixId) ?? visibleFixes[0] ?? null;
   const activePage = visiblePages.find((p) => p.url === selectedPageUrl) ?? visiblePages[0] ?? null;
-
-  const advanceFixStatus = (fixId: string) => {
-    const cur = issueStatus[fixId];
-    const nextVal: FixStatus = cur === "sent" ? "done" : "sent";
-    const next = { ...issueStatus, [fixId]: nextVal };
-    setIssueStatus(next);
-    persistState(next, pageSent);
-  };
-
-  const markPageSent = (url: string) => {
-    const next = { ...pageSent, [url]: true };
-    setPageSent(next);
-    persistState(issueStatus, next);
-  };
 
   const copySteps = (fix: UnifiedFix) => {
     const text = `${fix.name}\n${fix.steps.map((s, i) => `${i + 1}. ${s}`).join("\n")}`;
@@ -1129,7 +1138,7 @@ function SplitView({ client, result, data }: { client: Client; result: ShRespons
           slug={client.slug}
           data={data}
           toFix={toFix}
-          issueStatus={issueStatus}
+          plan={plan}
           onSelectFix={(fixId) => {
             setSelectedFixId(fixId);
             setMode("issues");
@@ -1221,7 +1230,7 @@ function SplitView({ client, result, data }: { client: Client; result: ShRespons
                 ) : (
                   visibleFixes.map((fix) => {
                     const selected = activeFix?.id === fix.id;
-                    const st = issueStatus[fix.id];
+                    const count = findings.filter(f => f.fixId === fix.id && existingTask(plan.tasks ?? [], f)).length;
                     return (
                       <button
                         key={fix.id}
@@ -1235,7 +1244,7 @@ function SplitView({ client, result, data }: { client: Client; result: ShRespons
                         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="text-[13px] font-semibold text-[#0a0c0f]">{fix.name}</span>
-                            {st ? <StatusBadge status={st} awaitingCrawl={fix.affected > 0} /> : null}
+                            {count > 0 && <span className="text-xs text-[#00665f]">{count} in plan</span>}
                           </div>
                           <div className="flex flex-wrap items-center gap-2 text-xs text-[#4a5560]">
                             <span>
@@ -1364,9 +1373,8 @@ function SplitView({ client, result, data }: { client: Client; result: ShRespons
           activeFix ? (
             <FixDetailPane
               fix={activeFix}
-              status={issueStatus[activeFix.id]}
+              plan={plan}
               copied={copied}
-              onAdvanceStatus={() => advanceFixStatus(activeFix.id)}
               onCopySteps={() => copySteps(activeFix)}
             />
           ) : (
@@ -1379,8 +1387,7 @@ function SplitView({ client, result, data }: { client: Client; result: ShRespons
             page={activePage}
             scope={scope}
             clientSlug={client.slug}
-            sent={Boolean(pageSent[activePage.url])}
-            onSendPage={() => markPageSent(activePage.url)}
+            plan={plan}
             onOpenFix={(fixId) => {
               setSelectedFixId(fixId);
               setMode("issues");
@@ -1398,11 +1405,13 @@ function SplitView({ client, result, data }: { client: Client; result: ShRespons
 }
 
 export function SiteHealth({
+  initial,
   client,
   result,
   error,
 }: {
   client: Client;
+  initial: PlanProps;
   result: ShResponse | null;
   error: string | null;
 }) {
@@ -1434,5 +1443,5 @@ export function SiteHealth({
     );
   }
 
-  return <SplitView client={client} result={result} data={data} />;
+  return <SplitView key={client.id + initial.month + data.month} initial={initial} client={client} result={result} data={data} />;
 }

@@ -28,6 +28,7 @@ import {
 import { Spinner } from "@/components/ui/Spinner";
 import {
   REJECTION_REASONS,
+  growthPages, WORK_ROLES, WORK_PRIORITIES, type WorkRole, type WorkPriority,
   type Allowance,
   type EngineTask,
   type MonthWork,
@@ -185,6 +186,12 @@ function Parts({ task, clientId, onChange }: { task: EngineTask; clientId: strin
       );
     });
   const parts = task.parts ?? [];
+  if (task.rule_id.startsWith("SH-")) return (
+    <Detail label="Verify before shipping">
+      <Link className="font-semibold text-[#00665f] underline" href={`/${clientSlug}/site-health`}>Run a new Site Health crawl</Link>
+      {" "}and confirm the affected URL was checked and the issue is resolved.
+    </Detail>
+  );
   if (parts.length === 0) return null;
   return (
     <Detail label="Do it in">
@@ -413,7 +420,7 @@ function TaskDetails({ task, clientId, onChange }: { task: EngineTask; clientId:
         </a>
       </Detail>
       {task.why ? <Detail label="Why this page">{task.why}</Detail> : null}
-      {isGrowth ? <Parts task={task} clientId={clientId} onChange={onChange} /> : null}
+      {isGrowth || task.rule_id.startsWith("SH-") ? <Parts task={task} clientId={clientId} onChange={onChange} /> : null}
 
       <div>
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -645,6 +652,8 @@ function TaskRow({
   const [copied, setCopied] = useState(false);
   const [open, setOpen] = useState(false);
   const [rejectOpen, setRejectOpen] = useState(false);
+  const health = task.rule_id.startsWith("SH-");
+  const routed = Boolean(task.teamwork_task_id && !task.teamwork_removed);
 
   function run(task_: () => Promise<{ ok: true; value: EngineTask } | { ok: false; error: string }>) {
     setError(null);
@@ -674,14 +683,14 @@ function TaskRow({
             <button type="button" onClick={() => setOpen((o) => !o)} className="cursor-pointer text-left hover:underline">
               {task.title}
             </button>
-            {task.kind === "growth_action" ? (
+            {task.growth_page === null ? <Pill t="ok">Maintenance</Pill> : task.kind === "growth_action" ? (
               <Pill t="lime">growth action</Pill>
             ) : task.kind === "suggestion" ? (
               <Pill t="warn">confirmed by {task.confirmed_by.split("@")[0]}</Pill>
             ) : null}
           </div>
           <div className="mt-0.5 truncate pl-5 text-xs text-[#4a5560]" title={task.page}>
-            “{task.search}” · {shortPage(task.page)}
+            {health ? "Site Health" : `“${task.search}”`} · {shortPage(task.page)}
             {task.moved_from ? ` · moved from ${monthLabel(task.moved_from)}` : ""}
           </div>
           {task.status === "shipped" && task.check_on ? (
@@ -698,6 +707,26 @@ function TaskRow({
       </div>
 
       <div className="mt-2.5 flex flex-wrap items-center gap-2 pl-5 text-xs">
+        {health || task.owner_role || task.priority || open ? (
+          <>
+            <select aria-label="Responsible team" value={task.owner_role ?? ""}
+              className="rounded-[10px] border border-[#e3e6e8] bg-white px-2.5 py-1 text-[#171a22]"
+              disabled={pending || routed || task.status === "shipped"}
+              onChange={e => { const owner_role = e.target.value as WorkRole;
+                run(() => updateTaskAction(clientId, task.id, { owner_role })); }}>
+              <option disabled value="">Choose team</option>
+              {WORK_ROLES.map(role => <option key={role}>{role}</option>)}
+            </select>
+            <select aria-label="Priority" value={task.priority ?? ""}
+              className="rounded-[10px] border border-[#e3e6e8] bg-white px-2.5 py-1 text-[#171a22]"
+              disabled={pending || routed || task.status === "shipped"}
+              onChange={e => { const priority = e.target.value as WorkPriority;
+                run(() => updateTaskAction(clientId, task.id, { priority })); }}>
+              <option disabled value="">Priority</option>
+              {WORK_PRIORITIES.map(p => <option key={p} value={p}>{p} priority</option>)}
+            </select>
+          </>
+        ) : null}
         {team.length > 0 ? (
           <select
             value={task.assignee_email ?? ""}
@@ -782,7 +811,7 @@ function TaskRow({
             onClick={() => run(() => updateTaskAction(clientId, task.id, { status: "shipped" }))}
             className="cursor-pointer font-semibold text-[#2f5a00] hover:underline disabled:opacity-50"
           >
-            Mark shipped
+            {health ? "Verified · mark shipped" : "Mark shipped"}
           </button>
         ) : null}
 
@@ -894,18 +923,21 @@ function ByTool({ work, past }: { work: MonthWork; past: boolean }) {
 function Leftover({
   clientId,
   initial,
+  matches,
   workMonth,
   rejectionReasons,
   onMoved,
 }: {
   clientId: string;
   initial: EngineTask[];
+  matches: (task: EngineTask) => boolean;
   workMonth: string;
   rejectionReasons: RejectionReason[];
   onMoved: (task: EngineTask) => void;
 }) {
   const planHref = usePlanHref();
-  const [items, setItems] = useState<EngineTask[]>(initial);
+  const [remaining, setItems] = useState<EngineTask[]>(initial);
+  const items = remaining.filter(matches);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [droppingId, setDroppingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -951,7 +983,7 @@ function Leftover({
                     <ProgressPill task={t} />
                   </div>
                   <div className="mt-0.5 truncate text-xs text-[#4a5560]" title={t.page}>
-                    “{t.search}” · {shortPage(t.page)} · approved for{" "}
+                    {t.owner_role ?? t.search} · {shortPage(t.page)} · approved for{" "}
                     <Link href={planHref(t.month)} className="font-semibold text-[#00857b] hover:underline">
                       {monthLabel(t.month)}
                     </Link>
@@ -1026,7 +1058,7 @@ export function PastPlan({
   styleNotes?: string | null;
 }) {
   const [tasks, setTasks] = useState<EngineTask[]>(plan.tasks);
-  const used = new Set(tasks.filter((t) => t.status !== "dropped" && t.status !== "rejected").map((t) => t.page)).size;
+  const used = growthPages(tasks);
   const monthly = plan.allowance.monthly;
 
   function change(task: EngineTask) {
@@ -1093,9 +1125,13 @@ export function EnginePlan({
   const past = month < workMonth;
   const hasEarlier = firstMonth != null && firstMonth < month;
   const live = tasks.filter((t) => t.status !== "dropped" && t.status !== "rejected");
+  const [role, setRole] = useState("");
+  const matches = (t: EngineTask) => !role || (t.owner_role ?? "Unassigned") === role;
+  const order = (t: EngineTask) => WORK_PRIORITIES.indexOf(t.priority ?? "Normal");
+  const visible = live.filter(matches).sort((a, b) => order(a) - order(b));
   const tally = { done: 0, partly: 0, not_started: 0 };
-  for (const t of live) tally[progressOf(t).state] += 1;
-  const inactive = tasks.filter((t) => t.status === "rejected" || t.status === "dropped");
+  for (const t of visible) tally[progressOf(t).state] += 1;
+  const inactive = tasks.filter(matches).filter((t) => t.status === "rejected" || t.status === "dropped");
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
 
@@ -1185,10 +1221,20 @@ export function EnginePlan({
         </div>
       ) : null}
 
-      {live.length > 0 ? (
+      <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
+        <label>Show work for
+          <select value={role} onChange={e => setRole(e.target.value)}
+            className="ml-2 rounded-lg border border-[#d3d7d9] bg-white px-3 py-1.5">
+            <option value="">All teams</option>
+            {[...WORK_ROLES, "Unassigned"].map(r => <option key={r}>{r}</option>)}
+          </select>
+        </label>
+        <span className="text-xs text-[#4a5560]">High priority first</span>
+      </div>
+      {visible.length > 0 ? (
         <p className="mt-2 text-sm text-[#4a5560]">
           <strong className="text-[#0a0c0f]">
-            {live.length} action{live.length === 1 ? "" : "s"} approved
+            {visible.length} action{visible.length === 1 ? "" : "s"} approved
           </strong>{" "}
           · {tally.done} done · {tally.partly} partly done · {tally.not_started} not started
         </p>
@@ -1205,6 +1251,7 @@ export function EnginePlan({
           key={leftover.map((t) => `${t.id}:${progressOf(t).done}`).join(",")}
           clientId={clientId}
           initial={leftover}
+          matches={matches}
           workMonth={workMonth}
           rejectionReasons={rejectionReasons}
           onMoved={onTaskChange}
@@ -1217,7 +1264,7 @@ export function EnginePlan({
         </div>
       ) : null}
 
-      {live.length === 0 ? (
+      {role && !visible.length ? <p className="mt-3 text-sm">No approved work for this team this month.</p> : live.length === 0 ? (
         <p className="mt-3 text-sm text-[#4a5560]">
           {past
             ? `Nothing was approved for ${monthLabel(month)}.`
@@ -1225,7 +1272,7 @@ export function EnginePlan({
         </p>
       ) : (
         <ul className="mt-3 divide-y divide-[#f1f2f3] text-sm">
-          {live.map((t) => (
+          {visible.map((t) => (
             <TaskRow
               key={t.id}
               clientId={clientId}

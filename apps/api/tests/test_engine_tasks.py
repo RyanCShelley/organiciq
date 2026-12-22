@@ -236,3 +236,111 @@ def test_a_page_task_with_no_search_is_saved_under_the_page_placeholder(client, 
     assert blank.status_code == 200 and blank.json()["task"]["search"] == "(page)"
     missing = client.post("/v2/engine/tasks", json={k: v for k, v in BODY.items() if k != "search"}, headers=head).json()
     assert missing["created"] is False and missing["task"]["id"] == blank.json()["task"]["id"]  # the same page task, not a twin
+
+
+HEALTH = {
+    **BODY,
+    "rule_id": "SH-schema",
+    "search": "(page)",
+    "page": "https://shop.example/Products?item=1",
+    "owner_role": "Developer",
+    "priority": "High",
+}
+
+
+def test_site_health_routes_exact_pages_and_reuses_unfinished_work(client, db, client_a, admin_user, tw):
+    client_a.teamwork_tasklist_id = "555"
+    db.commit()
+    headers = h(client_a, admin_user)
+    path = "/v2/engine/tasks"
+    task = client.post(path, json=HEALTH, headers=headers).json()["task"]
+    assert task["owner_role"] == "Developer" and task["priority"] == "High"
+    tid = task["id"]
+    for page in ("https://shop.example/products?item=1", "https://shop.example/Products?item=2"):
+        assert client.post(path, json={**HEALTH, "page": page}, headers=headers).json()["created"]
+    patch = {"owner_role": "Technical SEO/GEO", "priority": "Normal"}
+    assert client.patch(f"{path}/{tid}", json=patch, headers=headers).is_success
+    assert client.patch(f"{path}/{tid}", json={"due": "2026-10-22"}, headers=headers).is_success
+    again = client.post(path, json={**HEALTH, "month": "2026-11"}, headers=headers).json()
+    assert not again["created"] and again["task"]["id"] == tid
+    assert again["task"]["month"] == "2026-10"
+    assert again["task"]["owner_role"] == "Technical SEO/GEO" and again["task"]["priority"] == "Normal"
+    assert client.post(f"{path}/{tid}/send", headers=headers).is_success
+    assert "Site Health" in tw["description"] and "Decision engine" not in tw["description"]
+    assert "Technical SEO/GEO" in tw["description"] and "Priority: Normal" in tw["description"]
+    assert client.patch(f"{path}/{tid}", json={"status": "shipped"}, headers=headers).is_success
+    assert client.post(path, json={**HEALTH, "month": "2026-11"}, headers=headers).json()["created"]
+
+
+def test_task_routing_is_optional_and_validated(client, db, client_a, admin_user):
+    headers = h(client_a, admin_user)
+    path = "/v2/engine/tasks"
+    task = client.post(path, json=BODY, headers=headers).json()["task"]
+    assert task["owner_role"] is None and task["priority"] is None
+    for field in ("owner_role", "priority"):
+        assert client.post(path, json={**BODY, field: "unknown"}, headers=headers).status_code == 422
+        assert client.patch(f"{path}/{task['id']}", json={field: "unknown"}, headers=headers).status_code == 422
+    patch = {"owner_role": None, "priority": None}
+    assert client.patch(f"{path}/{task['id']}", json={"owner_role": "Content", "priority": "Low"}, headers=headers).is_success
+    cleared = client.patch(f"{path}/{task['id']}", json=patch, headers=headers).json()
+    assert cleared["owner_role"] is None and cleared["priority"] is None
+
+
+def test_concurrent_site_health_approvals_and_sends_create_once(engine, db, client_a, admin_user, tw, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from uuid import UUID
+
+    from sqlalchemy.orm import Session
+
+    from app.api.routers.v2_tasks import TaskIn, confirm_task, send_task
+    from app.core.security import AuthUser
+    from app.models.client import Client
+
+    client_a.teamwork_tasklist_id = "555"
+    db.commit()
+    client_id = client_a.id
+    subtasks = []
+    user = AuthUser(admin_user.id, admin_user.email, admin_user.name, admin_user.role, admin_user.google_sub, True)
+
+    def record_subtask(**kwargs):
+        subtasks.append(kwargs["name"])
+        return {"id": kwargs["name"], "url": ""}
+
+    monkeypatch.setattr(teamwork, "create_subtask", record_subtask)
+    barrier = Barrier(2)
+
+    def approve_and_send():
+        with Session(engine) as session:
+            customer = session.get(Client, client_id)
+            barrier.wait(timeout=10)
+            result = confirm_task(TaskIn(**HEALTH), customer, user, session)
+            task_id = UUID(result["task"]["id"])
+            barrier.wait(timeout=10)
+            send_task(task_id, customer, user, session)
+            return result["created"]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [pool.submit(approve_and_send) for _ in range(2)]
+        assert sorted(f.result() for f in results) == [False, True]
+    assert tw["calls"] == 1
+    assert subtasks == HEALTH["steps"]
+
+
+def test_upkeep_never_spends_a_growth_slot_even_on_a_shared_page(client, db, client_a, admin_user):
+    headers = h(client_a, admin_user)
+    for i, rule in enumerate(("SH-slinks", "SH-sno-title", "SH-sno-meta", "SH-sdns", "SH-sredirects")):
+        result = client.post("/v2/engine/tasks", headers=headers, json={
+            **BODY, "page": f"https://shop.example/p{i}", "rule_id": rule,
+        }).json()
+        assert result["task"]["growth_page"] is None
+        assert result["allowance"]["used"] == 0
+    for rule in ("SH-glinks", "S-1"):
+        result = client.post("/v2/engine/tasks", headers=headers, json={
+            **BODY, "page": "https://shop.example/p0", "rule_id": rule,
+        }).json()
+        assert result["task"]["growth_page"]
+        assert result["allowance"]["used"] == 1
+    plan = client.get("/v2/engine/tasks?month=2026-10", headers=headers).json()
+    assert len(plan["tasks"]) == 7
+    assert plan["allowance"]["used"] == 1

@@ -80,6 +80,10 @@ def sync_task(db: Session, client: Client, task: EngineTask, *, force: bool = Fa
         except teamwork.TeamworkError as exc:
             out["error"] = str(exc)
             break
+        # A Site Health finding still needs a fresh crawl and manual review.
+        # Keep detecting deleted subtasks above, even if every known step is ticked.
+        if task.rule_id.startswith("SH-"):
+            continue
         if not all(s is not None and s.done for s in statuses):
             continue
         last = max(statuses, key=lambda s: s.completed_at or "")

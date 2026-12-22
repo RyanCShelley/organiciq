@@ -196,3 +196,16 @@ def test_a_finished_task_is_not_asked_about_in_teamwork(client, db, client_a, ad
     monkeypatch.setattr(teamwork, "configured", lambda: True)
     monkeypatch.setattr(teamwork, "task_status", lambda tid, **_: pytest.fail("nothing is open, so Teamwork is not asked"))
     assert teamwork_sync.sync_task(db, client_a, reload(db, task["id"]))["removed"] is False
+
+
+def test_site_health_needs_a_crawl_review_even_when_teamwork_steps_are_done(client, db, client_a, admin_user, monkeypatch):
+    sent(client, db, client_a, admin_user, parts=[{"id": "SH-schema", "name": "Repair markup"}],
+         kind="suggestion", rule_id="SH-schema", steps=["Repair markup"])
+    task = db.query(EngineTask).one()
+    tw(monkeypatch, {"1000": ("Editor", "2026-11-09T15:00:00Z")})
+    assert teamwork_sync.sync_task(db, client_a, task, force=True)["marked"] == 0
+    result = task_verify.check_task(db, client_a, task, force=True, fetch=lambda *_: pytest.fail("No single-page fetch"))
+    assert result["checked"] == 0
+    task = reload(db, task.id)
+    assert task.status != "shipped" and task.parts[0]["status"] == "open"
+    assert "Site Health crawl" in task.parts[0]["last_check"]["note"]

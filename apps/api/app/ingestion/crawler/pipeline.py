@@ -20,12 +20,14 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.decisions.action_context import classify_page
+from app.ingestion.crawler.eligibility import metadata_candidate
 from app.ingestion.crawler.fetch import (
     CrawledPage,
     USER_AGENT,
     CrawlResult,
     crawl_site,
     page_limit_for,
+    classify_alternates,
 )
 from app.models.client import Client
 from app.models.gsc import FactGscPage
@@ -101,8 +103,11 @@ def _hosts_from_search_console(db: Session, client: Client) -> tuple[str, ...]:
 def _snapshot_rows(
     client_id: Any, result: CrawlResult, *, snapshot_date: date
 ) -> list[dict[str, Any]]:
-    duplicate_titles = _duplicate_keys(result.pages, "title")
-    duplicate_descriptions = _duplicate_keys(result.pages, "description")
+    classify_alternates(result.pages)
+    candidates = [p for p in result.pages if p.indexable and metadata_candidate(p.normalized_url)]
+    eligible = {p.normalized_url for p in candidates}
+    duplicate_titles = _duplicate_keys(candidates, "title")
+    duplicate_descriptions = _duplicate_keys(candidates, "description")
 
     rows: list[dict[str, Any]] = []
     for page in result.pages:
@@ -127,9 +132,9 @@ def _snapshot_rows(
                 # "never looked", which is a different finding.
                 "title": title if parsed else None,
                 "description": description if parsed else None,
-                "title_duplicate": bool(title.strip())
+                "title_duplicate": page.normalized_url in eligible and bool(title.strip())
                 and title.strip().lower() in duplicate_titles,
-                "description_duplicate": bool(description.strip())
+                "description_duplicate": page.normalized_url in eligible and bool(description.strip())
                 and description.strip().lower() in duplicate_descriptions,
                 "robots": parsed.robots if parsed else None,
                 "blocked_by_robots": page.blocked_by_robots,
@@ -300,6 +305,12 @@ def _site_issue_rows(
         )
     elif not result.sitemap_urls:
         codes.append(("sitemap_missing", {}))
+
+    # Keep DNS failures distinct from HTTP errors, timeouts, and intentional robots blocks.
+    unresolved = [p.normalized_url for p in result.pages if p.status_code is None
+                  and "did not resolve" in (p.fetch_error or "") and not p.blocked_by_robots]
+    if unresolved:
+        codes.append(("dns_unresolved", {"urls": unresolved}))
 
     # The sparse access record also marks a completed path-level check when
     # the crawler found no blocks. The older root-only issue is kept separately.

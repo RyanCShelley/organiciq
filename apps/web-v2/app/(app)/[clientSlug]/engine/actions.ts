@@ -19,6 +19,7 @@ import type {
   TaskPartInput,
   TaskPlan,
   TaskResult,
+  WorkRouting,
 } from "@/lib/engine";
 
 export async function diagnoseAction(
@@ -88,7 +89,7 @@ export async function rejectTaskAction(clientId: string, input: RejectTaskInput)
 export async function updateTaskAction(
   clientId: string,
   id: string,
-  patch: {
+  patch: WorkRouting & {
     status?: "confirmed" | "shipped" | "dropped" | "rejected";
     rejection_reason?: string;
     rejection_note?: string;

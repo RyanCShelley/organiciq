@@ -28,12 +28,20 @@ class Sub:
 
 def send(
     db: Session, record: Any, parent_id: str, subs: list[Sub], *, due: str | None, assignee: str | None,
+    lock_each: bool = False,
 ) -> int:
     """Make the subtasks the record does not have yet. Returns how many are still missing (0 when all are there)."""
     made: dict[str, str] = dict(record.teamwork_subtasks or {})
     for sub in subs[:MAX_SUBTASKS]:
         if sub.key in made:
             continue
+        if lock_each:
+            # Each successful subtask commits and releases the previous lock.
+            # A simultaneous retry may have made this one in the meantime.
+            db.refresh(record, with_for_update=True)
+            made = dict(record.teamwork_subtasks or {})
+            if sub.key in made:
+                continue
         try:
             created = teamwork.create_subtask(
                 parent_task_id=parent_id, name=sub.name, description=sub.description, due=due, assignee_teamwork_id=assignee,
