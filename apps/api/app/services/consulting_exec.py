@@ -19,13 +19,14 @@ from app.models.client import Client
 from app.models.consulting import ConsultingRecommendation
 from app.models.gsc import FactGscDaily, FactGscQueryPage
 from app.models.llm_visibility import ClientLlmSettings
-from app.models.seranking import FactSerCompetitor, FactSerRanking, FactSerSiteSummary
+from app.models.seranking import FactSerRanking
 from app.models.watchlist import WatchlistBucket, WatchlistKeyword
 from app.services import consulting_performance as cp
 from app.services import consulting_site_health
 from app.services import monthly_review, review_visibility
 from app.services.schema_pages import key_of
-from app.services.rank_engine import on_primary
+from app.services import own_visibility
+from app.services.rank_engine import describe as describe_engine, on_primary
 
 #: A topic reads green, amber or red. Google: the share of the topic's search demand where a tracked keyword is in the top 10. AI: the share of answers that name the brand.
 GOOGLE_GREEN, GOOGLE_AMBER = 3.0, 0.5
@@ -52,9 +53,9 @@ def _clicks_by_month(db: Session, client: Client, month: str) -> list[dict[str, 
 
 
 def _site_visibility(db: Session, client: Client, month: str) -> float | None:
+    """The client's own visibility in the month, from the same SE Ranking payload and engine as its peers' (own_visibility)."""
     a, b = cp._month_bounds(month)
-    row = db.query(FactSerSiteSummary).filter(FactSerSiteSummary.client_id == client.id, FactSerSiteSummary.metric_date >= a, FactSerSiteSummary.metric_date <= b).order_by(FactSerSiteSummary.metric_date.desc()).first()
-    return float(row.visibility_percent) if row and row.visibility_percent is not None else None
+    return own_visibility.latest(db, client.id, a, b)
 
 
 def _competitor_visibility(db: Session, client: Client, month: str) -> dict[str, dict[str, Any]]:
@@ -64,11 +65,7 @@ def _competitor_visibility(db: Session, client: Client, month: str) -> dict[str,
     history to compare against: a competitor shows its current level only.
     """
     _, b = cp._month_bounds(month)
-    rows = db.query(FactSerCompetitor).filter(FactSerCompetitor.client_id == client.id, on_primary(db, client.id, FactSerCompetitor.site_engine_id), FactSerCompetitor.metric_date <= b, FactSerCompetitor.visibility.isnot(None)).order_by(FactSerCompetitor.metric_date.desc(), FactSerCompetitor.updated_at.desc()).all()
-    out: dict[str, dict[str, Any]] = {}
-    for r in rows:
-        out.setdefault(r.competitor_id, {"name": (r.name or r.url or r.competitor_id), "visibility": float(r.visibility)})
-    return out
+    return own_visibility.competitors(db, client.id, None, b)
 
 
 def _brand(db: Session, client: Client) -> str:
@@ -165,6 +162,8 @@ def build(db: Session, client: Client, month: str) -> dict[str, Any]:
     vendors = _vendor_shares(llm_rows, brand)
     topics = _topic_rows(db, client, month, llm_rows, brand)
 
+    engine = describe_engine(db, client.id)
+    engine_name = (engine or {}).get("name") or "Search"
     ours_now, ours_then = _site_visibility(db, client, month), _site_visibility(db, client, prev3)
     comp_now = _competitor_visibility(db, client, month)
     shares = {v["name"]: v["share_pct"] for v in vendors}
@@ -184,7 +183,9 @@ def build(db: Session, client: Client, month: str) -> dict[str, Any]:
 
     kpis = [
         {"label": f"Google clicks, {_month_label(month)}", "value": now_clicks, "unit": "", "sub": _clicks_sub(now_clicks, ly_clicks, prev_clicks, month), "tone": _tone(cp._pct(now_clicks, ly_clicks))},
-        {"label": "Google visibility vs peers", "value": me["visibility"] if me else None, "unit": "%", "sub": " ".join(x for x in ((f"{me['change_pct']:+.0f}% over three months." if me and me["change_pct"] is not None else ""), (f"{len(peers)} peers sit at {min(peers):.0f}% to {max(peers):.0f}%." if peers else "No competitor visibility is tracked yet.")) if x), "tone": _tone(me["change_pct"] if me else None)},
+        # You and your peers scored by one SE Ranking payload on one engine (own_visibility), named on the card.
+        {"label": f"{engine_name} visibility vs peers", "value": me["visibility"] if me else None, "unit": "%", "engine": engine,
+         "sub": " ".join(x for x in ((f"{me['change_pct']:+.0f}% over three months." if me and me["change_pct"] is not None else "" if me else "Your own score isn't recorded yet: it arrives with the next SE Ranking sync."), (f"{len(peers)} peers sit at {min(peers):.0f}% to {max(peers):.0f}%." if peers else "No competitor visibility is tracked yet."), f"SE Ranking, {engine_name}.") if x), "tone": _tone(me["change_pct"] if me else None)},
         {"label": "AI share of voice", "value": next((v["share_pct"] for v in vendors if v["is_self"]), None), "unit": "%", "sub": (f"#{rank} of {len(vendors)} vendors named in AI answers" if rank else "No AI check has finished for this month."), "tone": _tone(None)},
         {"label": "Strongest topic", "value": best["name"] if best else None, "unit": "", "sub": (f"{round(best['ai_share_pct'])}% AI share of voice." + (f" Biggest gap: {worst['name']} ({round(worst['ai_share_pct'])}%)." if worst and worst is not best else "")) if best else "No topic has AI answers yet.", "tone": _tone(None)},
     ]
@@ -194,7 +195,7 @@ def build(db: Session, client: Client, month: str) -> dict[str, Any]:
     run_dates = llm["run_dates"] if llm else []
     return {
         "month": month, "brand": brand, "kpis": kpis, "clicks_by_month": clicks_series, "clicks_year_ago_month": cp._shift(month, -12),
-        "competitors": competitors, "topics": topics, "ai_vendors": vendors[:VENDORS_SHOWN], "ai_runs": llm["runs"] if llm else 0, "ai_run_dates": run_dates,
+        "competitors": competitors, "topics": topics, "rank_engine": engine, "ai_vendors": vendors[:VENDORS_SHOWN], "ai_runs": llm["runs"] if llm else 0, "ai_run_dates": run_dates,
         "site_health": consulting_site_health.build(db, client, month),
         "priorities": [{"title": r.title, "action": r.action} for r in recs[:PRIORITIES_SHOWN]],
         "about": [

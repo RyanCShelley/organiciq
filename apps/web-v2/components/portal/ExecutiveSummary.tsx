@@ -1,4 +1,5 @@
 import type { ExecCompetitor, ExecData, ExecReport, ExecTopic } from "@/lib/portal";
+import { engineLabel } from "@/lib/review";
 
 import { card } from "./BriefParts";
 import { SiteHealthView } from "./SiteHealth";
@@ -154,7 +155,7 @@ export function ExecutiveSummary({ report }: { report: ExecReport }) {
 
       {d.topics.length ? (
         <section>
-          <H sub="How each tracked topic does in Google and in AI answers.">Visibility by topic</H>
+          <H sub={`How each tracked topic does in search and in AI answers. Top-10 share from ${engineLabel(d.rank_engine)}.`}>Visibility by topic</H>
           <Topics rows={d.topics} />
           <Note text={n.topics} />
         </section>
@@ -162,7 +163,7 @@ export function ExecutiveSummary({ report }: { report: ExecReport }) {
 
       {d.competitors.length ? (
         <section>
-          <H sub="Organic IQ's SE Ranking data. Competitors show their latest level only.">Against competitors</H>
+          <H sub={`${engineLabel(d.rank_engine)}: you and each competitor scored the same way. Competitors show their latest level only.`}>Against competitors</H>
           <Competitors rows={d.competitors} brand={d.brand} />
           <Note text={n.competitors} />
         </section>

@@ -149,7 +149,7 @@ def _rankings(db: Session, client: Client, month: str) -> dict[str, Any]:
     first, last = _month_bounds(month)
     moved = bi.keyword_movement(db, client, first, last)
     rows = [{"keyword": k["keyword"], "volume": k["volume"], "start": k["start"], "end": k["end"], "change": k["change"], "state": k["state"]} for k in moved["keywords"][:RANK_ROWS]]
-    return {"checked_from": moved["from"], "checked_to": moved["to"], "coverage": moved["coverage"], "rows": rows}
+    return {"checked_from": moved["from"], "checked_to": moved["to"], "coverage": moved["coverage"], "engine": moved.get("engine"), "rows": rows}
 
 
 def build(db: Session, client: Client, month: str) -> dict[str, Any]:

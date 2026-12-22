@@ -1,7 +1,7 @@
 import { Change } from "@/components/review/Sections";
 import type { Bi } from "@/lib/bi";
 import type { PromptRow } from "@/lib/portal";
-import type { Review, VisibilityTerm } from "@/lib/review";
+import { engineLabel, type Review, type VisibilityTerm } from "@/lib/review";
 
 const th = "px-2 py-2 text-left text-xs font-semibold uppercase tracking-wide text-[var(--text-tertiary)]";
 const td = "px-2 py-2 tabular-nums";
@@ -41,7 +41,7 @@ export function VisibilityDetail({ review, keywords, prompts, runs, runDates }: 
           {[["Impressions", search.impressions, 0], ["Clicks", search.clicks, 0], ["Average position", search.average_position, 1]].map(([label, p, d]) => {
             const pair = p as { current: number | null; previous: number | null; change_pct: number | null };
             return (
-              <div key={label as string}><div className="text-xs text-[var(--text-secondary)]">{label as string}</div><div className="text-2xl font-bold tabular-nums">{n(pair.current, d as number)}</div>{label === "Average position" ? <div className="text-xs text-[var(--text-tertiary)]">lower is better{pair.previous != null ? `, was ${n(pair.previous, 1)}` : ""}</div> : <Change pct={pair.change_pct} />}</div>
+              <div key={label as string}><div className="text-xs text-[var(--text-secondary)]">{label as string}</div><div className="text-2xl font-bold tabular-nums">{n(pair.current, d as number)}</div>{label === "Average position" ? <div className="text-xs text-[var(--text-tertiary)]">every search, weighted by impressions; lower is better{pair.previous != null ? `, was ${n(pair.previous, 1)}` : ""}</div> : <Change pct={pair.change_pct} />}</div>
             );
           })}
         </div>
@@ -61,6 +61,9 @@ export function VisibilityDetail({ review, keywords, prompts, runs, runDates }: 
       </Block>
 
       <Block title="Bing" source="Bing Webmaster" note={bing?.note ?? "Bing reports weekly. A week counts toward the month it starts in."}>
+        {search.bing_average_position?.current != null ? (
+          <div className="mb-3"><div className="text-xs text-[var(--text-secondary)]">Average position</div><div className="text-2xl font-bold tabular-nums">{n(search.bing_average_position.current, 1)}</div><div className="text-xs text-[var(--text-tertiary)]">Bing searches, weighted by impressions; lower is better{search.bing_average_position.previous != null ? `, was ${n(search.bing_average_position.previous, 1)}` : ""}</div></div>
+        ) : null}
         {bing?.has_data && bingTerms.length ? (
           <table className="w-full text-sm">
             <thead><tr><th className={th}>Term</th><th className={`${th} text-right`}>Impressions</th><th className={`${th} text-right`}>Clicks</th><th className={`${th} text-right`}>Position</th></tr></thead>
@@ -69,7 +72,10 @@ export function VisibilityDetail({ review, keywords, prompts, runs, runDates }: 
         ) : <p className="text-sm text-[var(--text-secondary)]">{bing?.has_data ? "None of your tracked terms had a Bing impression this month." : "Bing Webmaster is not connected for this site, so there are no Bing numbers."}</p>}
       </Block>
 
-      <Block title="Rank tracker" source="SE Ranking" note="The keywords we check daily at a fixed location. A keyword not found in the top 100 counts as outside.">
+      <Block title="Rank tracker" source={engineLabel(keywords?.engine ?? search.tracked_position_engine)} note="The keywords we check daily at a fixed location. A keyword not found in the top 100 counts as outside.">
+        {search.tracked_average_position?.current != null ? (
+          <div className="mb-3"><div className="text-xs text-[var(--text-secondary)]">Average position of tracked keywords</div><div className="text-2xl font-bold tabular-nums">{n(search.tracked_average_position.current, 1)}</div><div className="text-xs text-[var(--text-tertiary)]">the tracked keywords in the top 100, on {search.tracked_position_engine?.name ?? "the tracked engine"}; lower is better{search.tracked_average_position.previous != null ? `, was ${n(search.tracked_average_position.previous, 1)}` : ""}</div></div>
+        ) : null}
         {tracked.length ? (
           <table className="w-full text-sm">
             <thead><tr><th className={th}>Keyword</th><th className={`${th} text-right`}>Position</th><th className={`${th} text-right`}>Start of month</th><th className={`${th} text-right`}>Change</th><th className={`${th} text-right`}>Searches a month</th></tr></thead>

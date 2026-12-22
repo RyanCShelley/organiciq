@@ -185,6 +185,9 @@ def test_mapping_history_uses_only_current_tracker_cohort(db,client_a,monkeypatc
     a=page(db,client_a,'a','Managed cloud services')
     b=page(db,client_a,'b','Managed cloud services')
     keyword(db,client_a,'managed cloud services')
+    # The tracked engine is on file, as every sync records it: readings use it, not the retired market's.
+    from app.models.seranking import SerSiteEngine
+    db.add(SerSiteEngine(client_id=client_a.id,site_engine_id='test',name='Google USA',keyword_count=1))
     for offset in (0,4,8):
         db.add(FactSerRanking(client_id=client_a.id,site_engine_id='retired-market',keyword_id='old',keyword='managed cloud services',date=DAY-timedelta(days=offset),position=1,ranking_url=a))
     db.flush()

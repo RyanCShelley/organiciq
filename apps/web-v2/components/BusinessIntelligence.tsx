@@ -10,6 +10,7 @@ import { CoverageDonut, TrendChart } from "@/components/bi/Charts";
 import type { Client } from "@/lib/api";
 import { money, type AdsSummary } from "@/lib/ads";
 import { monthLabel } from "@/lib/focus";
+import { engineLabel } from "@/lib/review";
 import { presets, type Bi, type BiChange, type BiKeyword } from "@/lib/bi";
 
 const num = (n: number | null | undefined) => (n == null ? "–" : n.toLocaleString());
@@ -366,7 +367,7 @@ export function BusinessIntelligence({ client, from, to, channel, data, error, a
               label="Visibility: top 10"
               value={cov ? pct(top10(cov.end, cov.tracked)) : "–"}
               change={cov ? <Points now={top10(cov.end, cov.tracked)} before={top10(cov.start, cov.tracked)} /> : undefined}
-              note={cov ? `${cov.end.top3 + cov.end.top10} of ${cov.tracked} tracked keywords` : "the rank tracker has no check in this range"}
+              note={cov ? `${cov.end.top3 + cov.end.top10} of ${cov.tracked} tracked keywords, ${engineLabel(data.keywords.engine)}` : "the rank tracker has no check in this range"}
             />
             <Kpi label="Traffic: site visits" value={num(t.sessions)} change={<Delta now={t.sessions} before={tb.sessions} />} note={`${num(tb.sessions)} before`} />
             <Kpi
@@ -406,7 +407,7 @@ export function BusinessIntelligence({ client, from, to, channel, data, error, a
                   <>
                     <div className="mt-3"><CoverageDonut bands={cov.end} tracked={cov.tracked} /></div>
                     <p className="mt-3 text-xs text-[var(--text-secondary)]">
-                      <strong>{improved}</strong> improving, <strong>{declined}</strong> declining, of {cov.tracked} tracked keywords. Positions on {data.keywords.to ? day(data.keywords.to) : ""}; a keyword not found in the top 100 counts as outside.
+                      <strong>{improved}</strong> improving, <strong>{declined}</strong> declining, of {cov.tracked} tracked keywords. Positions on {data.keywords.to ? day(data.keywords.to) : ""} ({engineLabel(data.keywords.engine)}); a keyword not found in the top 100 counts as outside.
                     </p>
                   </>
                 ) : (
@@ -453,7 +454,7 @@ export function BusinessIntelligence({ client, from, to, channel, data, error, a
             {data.keywords.keywords.length > 0 ? (
               <div className={card}>
                 <h3 className="px-5 pt-4 text-sm font-semibold">Keyword movement and AI visibility</h3>
-                <p className="px-5 text-xs text-[var(--text-tertiary)]">Positions on {data.keywords.from ? day(data.keywords.from) : ""} and {data.keywords.to ? day(data.keywords.to) : ""}, the first and last days the rank tracker checked in this range. A dash means not ranking. The AI columns show how the platforms answered the prompt paired with the term, in the latest run up to the end of the range.</p>
+                <p className="px-5 text-xs text-[var(--text-tertiary)]">Positions on {data.keywords.from ? day(data.keywords.from) : ""} and {data.keywords.to ? day(data.keywords.to) : ""}, the first and last days the rank tracker ({engineLabel(data.keywords.engine)}) checked in this range. A dash means not ranking. The AI columns show how the platforms answered the prompt paired with the term, in the latest run up to the end of the range.</p>
                 <div className="overflow-x-auto">
                   <table className="mt-2 w-full text-sm">
                     <thead><tr><th className={th}>Keyword</th><th className={th}>Searches / month</th><th className={th}>Start</th><th className={th}>End</th><th className={th}>Movement</th><th className={th}>AI prompt</th><th className={th}>AI visibility</th></tr></thead>

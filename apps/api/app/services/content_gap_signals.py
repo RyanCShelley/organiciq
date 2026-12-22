@@ -36,6 +36,7 @@ from app.services.page_signals import (
     rival_core_vocab_from_pages,
 )
 from app.services.serp_features import load as load_serp_features
+from app.services.rank_engine import on_primary
 
 #: Indexable pages a crawl must have returned before its silence means
 #: anything. Fourteen clients have a crawl of zero or one page — a site the
@@ -118,7 +119,9 @@ def scan_term_gaps(db: Session, client: Client) -> GapScan:
         )
 
     tracked: dict[str, FactSerKeyword] = {}
-    for row in db.query(FactSerKeyword).filter(FactSerKeyword.client_id == client.id, FactSerKeyword.is_tracked.is_(True)):
+    # One engine: each keyword is stored once per engine, and the newest row would otherwise be any engine's.
+    for row in db.query(FactSerKeyword).filter(FactSerKeyword.client_id == client.id, FactSerKeyword.is_tracked.is_(True),
+                                               on_primary(db, client.id, FactSerKeyword.site_engine_id)):
         key = " ".join((row.keyword or "").lower().split())
         held = tracked.get(key)
         if key and (held is None or (row.checked_at or 0) > (held.checked_at or 0)):

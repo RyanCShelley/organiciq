@@ -34,6 +34,7 @@ from app.models.crawl import (
 from app.models.decision import KeywordTarget
 from app.models.seranking import FactSerKeyword, FactSerKeywordMetric
 from app.services.page_eligibility import classify_page_url
+from app.services.rank_engine import on_primary
 
 #: Entity properties V-3 looks for, as they appear in JSON-LD.
 _ENTITY_KEYS = ("about", "mentions", "sameAs")
@@ -218,7 +219,10 @@ def load_target_inputs(
     )
     tracked = {
         (row.keyword or "").strip().lower(): row
-        for row in db.query(FactSerKeyword).filter(FactSerKeyword.client_id == client.id)
+        # One engine: each keyword is stored once per engine, and the last one read would win.
+        for row in db.query(FactSerKeyword).filter(
+            FactSerKeyword.client_id == client.id, on_primary(db, client.id, FactSerKeyword.site_engine_id)
+        )
     }
     metrics = {
         (row.keyword or "").strip().lower(): row

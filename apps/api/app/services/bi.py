@@ -21,7 +21,7 @@ from app.services.lead_exclusions import not_excluded
 from app.models.ga4 import FactGa4Event, FactGa4Traffic
 from app.models.seranking import FactSerRanking
 from app.services.dashboard import CHANNEL_LABELS
-from app.services.rank_engine import on_primary
+from app.services.rank_engine import describe as describe_engine, on_primary, ranked
 
 PAGES_SHOWN = 25
 KEYWORDS_SHOWN = 40
@@ -275,10 +275,12 @@ def _coverage(positions: list[float | None]) -> dict[str, int]:
 
 
 def keyword_movement(db: Session, client: Client, start: date, end: date) -> dict[str, Any]:
-    """Each tracked keyword's position on the first and last tracked day of the range. A position of 0 means not ranking."""
+    """Each tracked keyword's position on the first and last tracked day of the range, on the client's primary engine
+    (named in `engine`). 0, missing or beyond 100 means not ranking: a keyword going from 101 to 50 is "new"."""
     days = [d for (d,) in db.query(FactSerRanking.date).filter(FactSerRanking.client_id == client.id, on_primary(db, client.id, FactSerRanking.site_engine_id), FactSerRanking.date >= start, FactSerRanking.date <= end).distinct().order_by(FactSerRanking.date)]
+    engine = describe_engine(db, client.id)
     if not days:
-        return {"from": None, "to": None, "coverage": None, "keywords": []}
+        return {"from": None, "to": None, "coverage": None, "keywords": [], "engine": engine}
     first, last = days[0], days[-1]
     rows = (
         db.query(FactSerRanking.keyword, FactSerRanking.date, FactSerRanking.position, FactSerRanking.volume, FactSerRanking.ranking_url)
@@ -288,7 +290,7 @@ def keyword_movement(db: Session, client: Client, start: date, end: date) -> dic
     by: dict[str, dict[str, Any]] = {}
     for keyword, day, position, volume, url in rows:
         item = by.setdefault(keyword, {"keyword": keyword, "start": None, "end": None, "volume": None, "url": None})
-        pos = _f(position) or None  # 0 or missing: not ranking
+        pos = ranked(position)  # 0, missing or beyond 100 (SE Ranking's 101): not ranking
         if day == first:
             item["start"] = pos
         if day == last:
@@ -303,7 +305,7 @@ def keyword_movement(db: Session, client: Client, start: date, end: date) -> dic
     out.sort(key=lambda r: (r["start"] is None and r["end"] is None, -(r["volume"] or 0)))  # ranking ones first, then by searches
     shown = out[:KEYWORDS_SHOWN]
     _attach_prompts(db, client, end, shown)
-    return {"from": first.isoformat(), "to": last.isoformat(), "coverage": coverage, "keywords": shown}
+    return {"from": first.isoformat(), "to": last.isoformat(), "coverage": coverage, "keywords": shown, "engine": engine}
 
 
 def _attach_prompts(db: Session, client: Client, end: date, items: list[dict[str, Any]]) -> None:

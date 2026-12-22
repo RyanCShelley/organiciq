@@ -62,3 +62,15 @@ def describe(db: Session, client_id: UUID) -> dict[str, Any] | None:
     row = db.query(SerSiteEngine).filter(SerSiteEngine.client_id == client_id, SerSiteEngine.site_engine_id == engine).one_or_none()
     others = db.query(func.count(SerSiteEngine.id)).filter(SerSiteEngine.client_id == client_id, SerSiteEngine.site_engine_id != engine).scalar() or 0
     return {"site_engine_id": engine, "name": (row.name if row and row.name else None), "other_engines": int(others)}
+
+
+#: SE Ranking stores "not ranking" as 0 (or leaves it empty) and as 101 ("beyond the top 100").
+TOP_POSITION = 100
+
+
+def ranked(position: Any) -> float | None:
+    """A tracked position as a number when the keyword ranks (1-100), else None: 0, missing and >100 mean not ranking."""
+    if position is None:
+        return None
+    value = float(position)
+    return value if 0 < value <= TOP_POSITION else None
