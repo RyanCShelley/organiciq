@@ -571,9 +571,9 @@ export function EngineWorkbench({
         search: "",
         page: l.page,
         title: shortPage(l.page),
-        subtitle: `${num(l.sessions)} sessions · ${num(l.conversions)} ${nounPlural} (${l.conversion_rate.toFixed(1)}%)`,
+        subtitle: `${num(l.sessions)} visits · ${num(l.lead_sessions)} with a lead (${l.conversion_rate.toFixed(1)}% of visits) · ${num(l.conversions)} ${nounPlural}`,
         rightMetric: `+${num(l.missed_conversions, 1)}`,
-        rightSubMetric: `${l.conversion_rate.toFixed(1)}% conv`,
+        rightSubMetric: `${l.conversion_rate.toFixed(1)}% of visits`,
         tierKey: l.worst_conversion && l.worst_engagement ? "both" : l.worst_conversion ? "worst_conversion" : l.worst_engagement ? "worst_engagement" : "other",
         sortValue: l.missed_conversions,
         leadRow: l,
@@ -1249,7 +1249,7 @@ export function EngineWorkbench({
       const nounPlural = leads?.noun.plural ?? "conversions";
       return (
         <span>
-          {num(l.sessions)} sessions · {num(l.conversions)} {nounPlural} ({l.conversion_rate.toFixed(1)}%) · +{num(l.missed_conversions, 1)} missed
+          {num(l.sessions)} visits · {num(l.lead_sessions)} with a lead ({l.conversion_rate.toFixed(1)}% of visits) · {num(l.conversions)} {nounPlural} · +{num(l.missed_conversions, 1)} missed
         </span>
       );
     }

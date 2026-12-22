@@ -143,6 +143,13 @@ def _mapped_sources_by_client(db: Session) -> dict:
     return by_client
 
 
+def _lead_remeasure_due(db: Session, client_id) -> bool:
+    from app.services import lead_remeasure
+
+    client = db.get(Client, client_id)
+    return client is not None and lead_remeasure.due(db, client)
+
+
 def enqueue_daily_syncs(db: Session) -> dict[str, int]:
     """Enqueue overlapping lookback syncs for every client with mapped properties."""
     settings = get_settings()
@@ -155,6 +162,14 @@ def enqueue_daily_syncs(db: Session) -> dict[str, int]:
     for client_id, sources in mapped.items():
         for source in sorted(sources):
             try:
+                if source == "ga4" and _lead_remeasure_due(db, client_id):
+                    # The re-pull covers the daily window too, and is the one GA4 job allowed.
+                    from app.services import lead_remeasure
+
+                    outcome = lead_remeasure.queue(db, db.get(Client, client_id), "Retrying the lead remeasure")
+                    if outcome.get("status") == "queued":
+                        enqueued += 1
+                        continue
                 start, end = _window_for_source(
                     db, client_id, source, settings.daily_sync_lookback_days
                 )

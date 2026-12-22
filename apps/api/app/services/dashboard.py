@@ -663,8 +663,7 @@ def _leads_by_channel(
             Events.date >= start,
             Events.date <= end,
             Events.event_name.in_(event_names),
-            # Native channel rows carry no page, so page rules cannot apply to them.
-            *([not_excluded(db, client_id)] if Events is FactGa4Event else []),
+            not_excluded(db, client_id, Events),  # native rows carry page, event, source and date too
         )
         .group_by(Events.channel)
         .all()
@@ -1000,8 +999,7 @@ def _traffic_by_channel(
                 Events.date >= start,
                 Events.date <= end,
                 Events.event_name.in_(lead_events),
-                # Native channel rows carry no page, so page rules cannot apply to them.
-                *([not_excluded(db, client_id)] if Events is FactGa4Event else []),
+                    not_excluded(db, client_id, Events),  # native rows carry page, event, source and date too
             )
             .group_by(Events.channel)
             .all()
@@ -1149,11 +1147,11 @@ def _top_pages(
                 "previous_ga4_sessions": prior.get(url, {}).get("ga4_sessions", 0.0) if previous_ga4_period else None,
                 "previous_ga4_views": prior.get(url, {}).get("ga4_views", 0.0) if previous_ga4_period else None,
                 "previous_ga4_key_events": prior.get(url, {}).get("ga4_key_events", 0.0) if previous_ga4_period and lead_events else None,
-                "previous_session_key_event_rate": prior.get(url, {}).get("session_key_event_rate") if previous_ga4_period and lead_events else None,
+                "previous_lead_events_per_100_sessions": prior.get(url, {}).get("lead_events_per_100_sessions") if previous_ga4_period and lead_events else None,
                 "ga4_key_events": key_events,
-                # Legacy response key: lead-event count per 100 sessions, not the
-                # percentage of sessions with a lead. Multiple events can occur per session.
-                "session_key_event_rate": (
+                # Lead events per 100 sessions, not the share of sessions with a lead (that is
+                # services/lead_rate): one session can send several. Named for what it is.
+                "lead_events_per_100_sessions": (
                     round((key_events / sessions) * 100, 2) if sessions > 0 else None
                 ),
                 "gsc_impressions": impressions,

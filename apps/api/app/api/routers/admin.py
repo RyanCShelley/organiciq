@@ -18,7 +18,7 @@ from app.models.config import (
 from app.models.integration import Integration
 from app.models.job import SyncJob
 from app.models.user import User, UserClient, UserRole
-from app.services import baseline_reset, engine_input_coverage
+from app.services import baseline_reset, engine_input_coverage, lead_remeasure
 from app.services.ga4_event_candidates import load_event_candidates
 from app.services.data_health import (
     WATERMARK_SOURCES,
@@ -159,10 +159,14 @@ def replace_lead_exclusions(
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="date_from is after date_to.")
         cleaned.append(data)
 
+    before = lead_remeasure.events_to_measure(db, client)
     db.query(LeadExclusion).filter(LeadExclusion.client_id == client.id).delete(synchronize_session=False)
     for data in cleaned:
         db.add(LeadExclusion(client_id=client.id, **data))
     db.commit()
+    # A rule that removes an event outright changes what GA4 is asked: re-pull the history to match.
+    # Page, source and date rules apply when rates are read and need no re-pull.
+    lead_remeasure.queue_if_changed(db, client, before, "Test-lead rules changed which events count")
     return list_lead_exclusions(client=client, _=_, db=db)
 
 
@@ -324,6 +328,7 @@ def replace_conversion_definitions(
         if leads:
             leads[0].is_primary = True
 
+    before = lead_remeasure.events_to_measure(db, client)
     db.query(ConversionDefinition).filter(
         ConversionDefinition.client_id == client.id
     ).delete(synchronize_session=False)
@@ -333,6 +338,7 @@ def replace_conversion_definitions(
     ]
     db.add_all(rows)
     db.commit()
+    lead_remeasure.queue_if_changed(db, client, before, "Lead events changed")
     for row in rows:
         db.refresh(row)
     return [ConversionDefinitionOut.model_validate(r) for r in rows]

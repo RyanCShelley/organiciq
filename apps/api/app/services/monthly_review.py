@@ -178,6 +178,8 @@ def assemble(current: dict, previous: dict, *, month: str, model: str | None, re
     # Lead rate = visits with at least one lead ÷ visits, measured by GA4 for the exact month (lead_measurements).
     # Events ÷ visits counts repeats, so it is not a rate of visits; when GA4 cannot measure it the card says so.
     rate = _pair(_num(_get(current, "conversions", "session_lead_rate", "current")), _num(_get(previous, "conversions", "session_lead_rate", "current")))
+    # Why there's no rate this month, e.g. the lead events changed and GA4 history is being re-pulled.
+    measured = _get(current, "conversions", "session_measurement") or {}
     search = {
         "clicks": _pair(_num(_get(current, "traffic", "gsc_clicks", "current")), _num(_get(previous, "traffic", "gsc_clicks", "current"))),
         "impressions": _pair(
@@ -216,6 +218,11 @@ def assemble(current: dict, previous: dict, *, month: str, model: str | None, re
         "noun": noun_for(model),
         "conversions": leads,
         "conversion_rate": rate,
+        "conversion_rate_status": measured.get("status"),
+        "conversion_rate_reason": measured.get("reason") if rate["current"] is None else None,
+        # Ecommerce and "both" clients see the lead rate and GA4 purchase revenue side by side: a lead
+        # can be worth many times an order, so neither stands in for the other.
+        "shows_revenue": model in ("ecommerce", "both"),
         "organic_conversions": organic_leads,
         "sessions": sessions,
         "organic_sessions": organic_sessions,

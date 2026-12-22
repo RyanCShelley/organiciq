@@ -11,6 +11,7 @@ from app.models.client import Client
 from app.models.integration import Integration, IntegrationProvider
 from app.models.config import OrganicChannel as Channel
 from app.services.lead_conversions import counted_events
+from app.services.lead_exclusions import not_excluded
 from app.models.ga4 import Ga4NativeChannelObservation as Observation
 from app.models.job import SyncJob, SyncJobStatus
 
@@ -68,7 +69,8 @@ def _window(db, client, period, names):
         Observation.date <= end, Observation.event_name == "").group_by(Observation.channel).all()
     events = db.query(Observation.channel, func.sum(Observation.event_count)).filter(
         Observation.client_id == client.id, Observation.date >= start,
-        Observation.date <= end, Observation.event_name.in_(names)).group_by(Observation.channel).all() if names else []
+        Observation.date <= end, Observation.event_name.in_(names),
+        not_excluded(db, client.id, Observation)).group_by(Observation.channel).all() if names else []
     return {"status": "measured", "sessions": {channel: float(count or 0) for channel,count in rows},
             "lead_events": {channel: float(count or 0) for channel,count in events} if names else None}
 
@@ -83,7 +85,8 @@ def _ai_sources(db, client, period, names):
         func.array_agg(func.distinct(Observation.session_default_channel_group))).filter(
         *filters, Observation.event_name == "").group_by(Observation.session_source).all()
     events = dict(db.query(Observation.session_source, func.sum(Observation.event_count)).filter(
-        *filters, Observation.event_name.in_(names)).group_by(Observation.session_source).all()) if names else {}
+        *filters, Observation.event_name.in_(names),
+        not_excluded(db, client.id, Observation)).group_by(Observation.session_source).all()) if names else {}
     return sorted([{"source": source, "sessions": float(count or 0),
         "lead_events": float(events.get(source) or 0) if names else None,
         "google_channels": sorted(group for group in groups if group)} for source,count,groups in rows],

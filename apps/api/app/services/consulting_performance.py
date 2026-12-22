@@ -17,6 +17,7 @@ from app.decisions.visibility_candidates import add_months
 from app.models.client import Client
 from app.models.config import OrganicChannel
 from app.services.lead_conversions import counted_event_labels
+from app.services.lead_exclusions import not_excluded
 from app.models.ga4 import FactGa4Event, FactGa4Traffic
 from app.models.gsc import FactGscDaily
 from app.models.seranking import FactSerRanking
@@ -60,7 +61,7 @@ def _events(db: Session, client: Client, month: str, names: list[str], *, channe
     if not names:
         return {}
     first, last = _month_bounds(month)
-    q = db.query(FactGa4Event.event_name, func.coalesce(func.sum(FactGa4Event.event_count), 0)).filter(FactGa4Event.client_id == client.id, FactGa4Event.date >= first, FactGa4Event.date <= last, FactGa4Event.event_name.in_(names))
+    q = db.query(FactGa4Event.event_name, func.coalesce(func.sum(FactGa4Event.event_count), 0)).filter(FactGa4Event.client_id == client.id, FactGa4Event.date >= first, FactGa4Event.date <= last, FactGa4Event.event_name.in_(names), not_excluded(db, client.id))
     if channel is not None:
         q = q.filter(FactGa4Event.channel == channel)
     return {n: float(c or 0) for n, c in q.group_by(FactGa4Event.event_name).all()}
@@ -115,7 +116,7 @@ def _ai_assistants(db: Session, client: Client, month: str, names: list[str]) ->
         first, last = _month_bounds(m)
         if not names:
             return {}
-        rows = db.query(FactGa4Event.session_source, func.coalesce(func.sum(FactGa4Event.event_count), 0)).filter(FactGa4Event.client_id == client.id, FactGa4Event.date >= first, FactGa4Event.date <= last, FactGa4Event.channel == OrganicChannel.AI_REFERRAL, FactGa4Event.event_name.in_(names)).group_by(FactGa4Event.session_source).all()
+        rows = db.query(FactGa4Event.session_source, func.coalesce(func.sum(FactGa4Event.event_count), 0)).filter(FactGa4Event.client_id == client.id, FactGa4Event.date >= first, FactGa4Event.date <= last, FactGa4Event.channel == OrganicChannel.AI_REFERRAL, FactGa4Event.event_name.in_(names), not_excluded(db, client.id)).group_by(FactGa4Event.session_source).all()
         out: dict[str, float] = {}
         for src, n in rows:
             out[_ai_label(src)] = out.get(_ai_label(src), 0.0) + float(n or 0)
@@ -138,7 +139,7 @@ def _landing_pages(db: Session, client: Client, month: str, names: list[str]) ->
     now, then = sessions(first, last), sessions(pfirst, plast)
     acts: dict[str, float] = {}
     if names:
-        for u, n in db.query(FactGa4Event.normalized_url, func.coalesce(func.sum(FactGa4Event.event_count), 0)).filter(FactGa4Event.client_id == client.id, FactGa4Event.date >= first, FactGa4Event.date <= last, FactGa4Event.channel == OrganicChannel.ORGANIC_SEARCH, FactGa4Event.event_name.in_(names)).group_by(FactGa4Event.normalized_url):
+        for u, n in db.query(FactGa4Event.normalized_url, func.coalesce(func.sum(FactGa4Event.event_count), 0)).filter(FactGa4Event.client_id == client.id, FactGa4Event.date >= first, FactGa4Event.date <= last, FactGa4Event.channel == OrganicChannel.ORGANIC_SEARCH, FactGa4Event.event_name.in_(names), not_excluded(db, client.id)).group_by(FactGa4Event.normalized_url):
             acts[u] = float(n or 0)
     top = sorted(now.items(), key=lambda kv: -kv[1])[:LANDING_ROWS]
     return [{"page": u, "sessions": round(n), "previous": round(then[u]) if u in then else None, "change_pct": _pct(n, then.get(u)), "key_actions": round(acts.get(u, 0))} for u, n in top]

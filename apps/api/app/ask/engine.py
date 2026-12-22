@@ -46,11 +46,16 @@ TOOL = {
 
 NOTES = """How the data works:
 - facts_ga4_traffic: one row per day, landing page, source/medium and channel. sessions, engaged_sessions, views, active_users. engagement_seconds is the engaged time summed over the sessions of the row (average time per visit = sum(engagement_seconds) / sum(sessions) over rows where engagement_seconds is not null; it is null on rows pulled before it was collected, so say so when it is missing). normalized_url is the landing page.
-- facts_ga4_events: event_count per day, landing page, channel and event_name. A "conversion" or "key action" is only an event listed in conversion_definitions (active = true): join on event_name. Do not call add_to_cart or begin_checkout conversions unless asked.
+- facts_ga4_events: event_count per day, landing page, channel and event_name.
+- Leads: count only the client's lead events, from conversion_definitions with active = true: conversion_type lead or call; for an ecommerce client (clients' business model, given below) the purchase types (ecommerce, purchase, order), or lead/call when it has none; for a "both" client every active type. conversion_type engagement NEVER counts as a lead or conversion, whatever its name. Then leave out test leads: every row of lead_exclusions removes the event rows it matches (url_pattern: a page, ending in * for a prefix; event_name; session_source; date_from/date_to inclusive; all of a row's conditions must match). Do not call add_to_cart or begin_checkout conversions unless asked.
+- Lead rate = sum(facts_ga4_traffic.lead_sessions) / sum(facts_ga4_traffic.sessions) over the same rows: visits with a lead ÷ visits, every channel unless one is asked for. lead_sessions is null on rows pulled before it was measured: if any row in the range is null the lead rate is not measured for that range; say so, never treat null as zero. Never divide lead events by sessions and call it a lead rate (one visit can send several).
+- Visits are sessions. Never use active_users as visits.
 - channel is one of: organic_search, ai_referral, direct_unattributed, paid_search, paid_social, display, cross_network, other_paid, referral, social, email, other.
-- facts_gsc_daily: site totals per day from Search Console. facts_gsc_pages and facts_gsc_query_pages: clicks, impressions, average_position (weight by impressions when averaging) by page and by query+page. Search Console runs about 3 days behind.
-- facts_ser_rankings: tracked keywords (SE Ranking): position 0 means not ranking in the top 100; volume is monthly searches. facts_ser_competitors and facts_ser_competitor_keywords: competitors' domains and what they rank for; either may be empty.
-- facts_bing_query_stats: weekly Bing queries. facts_serp_features: search result features.
+- facts_gsc_daily: site totals per day from Search Console. facts_gsc_pages and facts_gsc_query_pages: clicks, impressions, average_position (weight by impressions when averaging) by page and by query+page. Search Console runs about 3 days behind. Each table has one row per Search Console property (gsc_site_url) for the same day and page: a client with two properties has two rows, so say which property, or group by gsc_site_url; never add a property's rows to another's as if they were one site without saying so.
+- CTR = sum(clicks) / sum(impressions) over the rows. Never average a ctr column.
+- facts_ser_rankings: tracked keywords (SE Ranking). position 0, null or above 100 means not ranking in the top 100: leave those out of average positions and count them as not ranking. volume is monthly searches. Every facts_ser_* table holds one row per SE Ranking engine (site_engine_id: Google desktop, Google mobile, Bing, another country...): ALWAYS filter to the client's primary engine, given below (ser_site_engines lists the engines with their names), or a keyword is counted once per engine. facts_ser_competitors and facts_ser_competitor_keywords: competitors' domains and what they rank for; either may be empty.
+- facts_bing_query_stats: weekly Bing queries.
+- Google (Search Console) and Bing are separate sources: NEVER add their clicks or impressions together, and never blend their positions or CTR. Report each by source, side by side, and say which source each number is from. The same goes for SE Ranking positions versus Search Console average position: name the source. facts_serp_features: search result features.
 - facts_crawl_page_snapshots, facts_crawl_page_issues, facts_crawl_internal_links: the site crawl (latest snapshot_date is the current state).
 - page_checks: single pages read on demand on the Quick audits screen, kept apart from the crawl. One row per page: checked_on, was_read (false = the host turned the reader away, nothing was read), status_code, indexable, title, description, canonical_url, word_count, in_sitemap (null = not known); payload->'checks' holds each SEO and GEO reading with its state (clean, problem, info, unknown) and detail. When a page is asked about and is not in facts_crawl_page_snapshots, look here. If it is in neither, say so and tell the person to open Quick audits (under Dual optimization), type the address and press \"Check this page now\": that reads the one page in seconds and the whole site does not need to be crawled again. There is no SEO or GEO score for a single page, only the readings; never make one up.
 - llm_runs / llm_responses: AI visibility runs. A response has query_text, platform, brand_mentioned, url_cited, competitors_mentioned, other_brands_mentioned (brands named that are not tracked), visibility_type. Rows with asked_by_name = true came from a question that named the brand: leave them out of discovery rates.
@@ -58,10 +63,27 @@ NOTES = """How the data works:
 Rules: check max(date) of a table before comparing periods. Compare like with like (same number of days). Say when data is missing or thin instead of guessing; never invent a figure. Brand searches (queries containing the brand name) are navigation: never recommend work for them."""
 
 
+def client_facts(db: Session, client: Client) -> str:
+    """The client-specific facts the NOTES refer to: its business model and its primary rank engine."""
+    from app.services import rank_engine
+
+    model = (client.business_model or "lead_gen").lower()
+    try:
+        engine = rank_engine.describe(db, client.id)
+    except Exception:  # noqa: BLE001 — the prompt still works without it
+        engine = None
+    if engine:
+        label = f" ({engine['name']})" if engine.get("name") else ""
+        ranks = f"The primary SE Ranking engine is site_engine_id = '{engine['site_engine_id']}'{label}: filter every facts_ser_* query to it."
+    else:
+        ranks = "This client has no SE Ranking engine on file."
+    return f"This client's business model is {model}. {ranks}"
+
+
 def system_prompt(db: Session, client: Client, today: date) -> str:
     return (
         f"You answer a search marketer's questions about ONE client, {client.client_name} ({client.domain}), by querying a read-only PostgreSQL database with the run_sql tool. Today is {today.isoformat()}.\n\n"
-        f"Tables (already limited to this client):\n{schema.table_notes(db)}\n\n{NOTES}\n\n"
+        f"Tables (already limited to this client):\n{schema.table_notes(db)}\n\n{NOTES}\n{client_facts(db, client)}\n\n"
         "How to answer: query first, then answer. Lead with the answer in one or two sentences, then the evidence: the numbers, the period, and which table each came from. "
         "Use short sections or a small table when it helps. If the question is ambiguous, pick the most reasonable reading, say which you used, and offer the other. "
         "Name what the data cannot tell (for example a measure that is not collected). Never mention SQL errors, row limits or internal rule codes to the reader; if a query fails, fix it and try again."

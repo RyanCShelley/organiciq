@@ -97,9 +97,23 @@ def run_once(lane: str = "main") -> bool:
             job = db.get(SyncJob, job_id)
             if job is not None:
                 jobs.mark_job_failed(db, job, f"Unhandled worker error: {type(exc).__name__}: {str(exc)[:300]}")
+        _after_job(db, job_id)
         return True
     finally:
         db.close()
+
+
+def _after_job(db, job_id) -> None:
+    """A GA4 pull that measured lead events the client no longer uses queues the re-pull."""
+    from app.services import lead_remeasure
+
+    try:
+        outcome = lead_remeasure.after_job(db, job_id)
+        if outcome:
+            logger.info("Job %s: lead events changed while it ran; remeasure %s", job_id, outcome.get("status"))
+    except Exception:  # noqa: BLE001 — the daily cycle catches a missed re-pull
+        db.rollback()
+        logger.exception("Lead remeasure check failed after job %s", job_id)
 
 
 def _maybe_daily_sync() -> None:
