@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import type { OutcomeCard, Performance, ReportData } from "@/lib/portal";
+import { engineLabel } from "@/lib/review";
 
 const monthName = (m: string, long = false) => new Date(`${m}-01T00:00:00`).toLocaleDateString("en-US", { month: long ? "long" : "short", ...(long ? { year: "numeric" } : {}) });
 const num = (v: number | null | undefined, d = 0) => (v == null ? "–" : v.toLocaleString("en-US", { maximumFractionDigits: d }));
@@ -87,7 +88,7 @@ export function PerformanceView({ data }: { data: ReportData }) {
       ) : null}
 
       {p.rankings.rows.length ? (
-        <Section title="Google rankings" sentence={`Position at the first and last check of the month${p.rankings.checked_from && p.rankings.checked_to ? ` (${p.rankings.checked_from} and ${p.rankings.checked_to})` : ""}. A keyword not found in the top 100 shows as out.`}>
+        <Section title={p.rankings.engine?.name ? `Rankings · ${p.rankings.engine.name}` : "Google rankings"} sentence={`${engineLabel(p.rankings.engine)}. Position at the first and last check of the month${p.rankings.checked_from && p.rankings.checked_to ? ` (${p.rankings.checked_from} and ${p.rankings.checked_to})` : ""}. A keyword not found in the top 100 shows as out.`}>
           <table className="w-full text-sm">
             <thead><tr className="text-right"><th className={`${th} text-left`}>Keyword</th><th className={th}>Searches a month</th><th className={th}>Start</th><th className={th}>End</th><th className={th}>Change</th></tr></thead>
             <tbody className="tabular-nums">

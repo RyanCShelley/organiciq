@@ -800,8 +800,12 @@ export function SearchVisibility({
     .map((b) => {
       const list = activeTerms.filter((t) => t.bucket_id === b.id);
       const p1 = list.filter((t) => t.google.position != null && t.google.position <= 10).length;
-      const posList = list.map((t) => t.google.position).filter((v): v is number => v != null);
-      const avg = posList.length ? (posList.reduce((a, c) => a + c, 0) / posList.length).toFixed(1) : "—";
+      // Impression-weighted, like the headline average position: a term seen 10 times can't count as much as one seen 1,000.
+      const placed = list.filter((t) => t.google.position != null && t.google.impressions > 0);
+      const placedImpressions = placed.reduce((a, t) => a + t.google.impressions, 0);
+      const avg = placedImpressions
+        ? (placed.reduce((a, t) => a + (t.google.position ?? 0) * t.google.impressions, 0) / placedImpressions).toFixed(1)
+        : "—";
       const share = list.length ? (p1 / list.length) * 100 : 0;
       return { id: b.id, name: b.name, n: list.length, p1, avg, share };
     })
@@ -1107,7 +1111,18 @@ export function SearchVisibility({
                     delta: showingDelta,
                   },
                   { label: "On page one", value: hasGsc ? String(wP1) : "—", delta: p1Delta },
-                  { label: "Average position", value: hasGsc && wAvg != null ? `#${wAvg.toFixed(1)}` : "—", delta: posDelta },
+                  {
+                    label: "Average position · Search Console",
+                    // The server's figure when the screen shows its scope, so the value and its change share one basis.
+                    value: hasGsc
+                      ? serverScoped && data.now.position != null
+                        ? `#${data.now.position.toFixed(1)}`
+                        : wAvg != null
+                          ? `#${wAvg.toFixed(1)}`
+                          : "—"
+                      : "—",
+                    delta: posDelta,
+                  },
                   {
                     label: "Clicks",
                     value: hasGsc || data.sources.has_bing ? (wClicksGoogle + wClicksBing).toLocaleString("en-US") : "—",

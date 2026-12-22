@@ -184,9 +184,20 @@ def assemble(current: dict, previous: dict, *, month: str, model: str | None, re
             _num(_get(current, "visibility", "search", "gsc_impressions", "current")),
             _num(_get(previous, "visibility", "search", "gsc_impressions", "current")),
         ),
+        # Three average positions that measure different things, kept apart: Search Console (weighted by
+        # impressions over every query), the rank tracker (tracked keywords that rank, on the engine named) and Bing.
         "average_position": _pair(
-            _num(_get(current, "visibility", "search", "average_position", "current")),
-            _num(_get(previous, "visibility", "search", "average_position", "current")),
+            _num(_get(current, "visibility", "search", "gsc_average_position", "current")),
+            _num(_get(previous, "visibility", "search", "gsc_average_position", "current")),
+        ),
+        "tracked_average_position": _pair(
+            _num(_get(current, "visibility", "search", "tracked_average_position", "current")),
+            _num(_get(previous, "visibility", "search", "tracked_average_position", "current")),
+        ),
+        "tracked_position_engine": _get(current, "visibility", "search", "tracked_position_engine"),
+        "bing_average_position": _pair(
+            _num(_get(current, "visibility", "search", "bing_average_position", "current")),
+            _num(_get(previous, "visibility", "search", "bing_average_position", "current")),
         ),
         "keywords": _get(current, "visibility", "search", "keyword_distribution"),
     }

@@ -65,6 +65,9 @@ export type RankCheck = {
   engine?: RankEngine | null;
 };
 export type RankEngine = { site_engine_id: string; name: string | null; other_engines: number };
+
+/** Where rank numbers come from, for the line beside them: "SE Ranking · Google desktop". */
+export const engineLabel = (engine?: RankEngine | null): string => (engine?.name ? `SE Ranking · ${engine.name}` : "SE Ranking");
 export type Scorecards = {
   reads?: { visibility: string | null; traffic: string | null; conversions: string | null };
   month: string;
@@ -131,7 +134,18 @@ export type Review = {
   organic_conversions: Pair;
   sessions: Pair;
   organic_sessions: Pair;
-  search: { clicks: Pair; impressions: Pair; average_position: Pair; keywords: Record<string, number> | null };
+  search: {
+    clicks: Pair;
+    impressions: Pair;
+    /** Search Console's average position: weighted by impressions over every query. */
+    average_position: Pair;
+    /** The rank tracker's: the tracked keywords that rank, on the engine named in tracked_position_engine. */
+    tracked_average_position?: Pair;
+    tracked_position_engine?: RankEngine | null;
+    /** Bing Webmaster's, weighted by impressions. */
+    bing_average_position?: Pair;
+    keywords: Record<string, number> | null;
+  };
   has_search_data: boolean;
   goal: {
     period_goal: number | null;

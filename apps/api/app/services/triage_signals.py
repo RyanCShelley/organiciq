@@ -31,10 +31,6 @@ from app.models.crawl import FactCrawlInternalLink
 from app.models.decision import KeywordTarget
 from app.models.ga4 import FactGa4Event, FactGa4Traffic
 from app.models.gsc import FactGscDaily
-from app.models.seranking import (
-    FactSerKeyword,
-    FactSerSiteSummary,
-)
 
 #: The channels a client's organic work actually produces.
 #:
@@ -159,17 +155,11 @@ def visibility_signals(
             reached.add(normalize_url(target))
     without_reach = len(assessed_pages - reached)
 
-    # V2 — SE Ranking's own visibility score, now against ninety days ago.
-    latest_summary = (
-        db.query(FactSerSiteSummary.visibility_percent)
-        .filter(
-            FactSerSiteSummary.client_id == client.id,
-            FactSerSiteSummary.visibility_percent.isnot(None),
-            FactSerSiteSummary.metric_date <= today,
-        )
-        .order_by(FactSerSiteSummary.metric_date.desc())
-        .first()
-    )
+    # V2 — the site's own visibility, scored like its competitors' on the primary engine (own_visibility), now
+    # against ninety days ago. Unknown until a sync has recorded it.
+    from app.services import own_visibility
+
+    own_now = own_visibility.latest(db, client.id, None, today)
 
     # V3 — managed impressions, last 28 days against the 28 before.
     def impressions(start: date, end: date) -> float | None:
@@ -218,15 +208,8 @@ def visibility_signals(
         priority_keywords=len(judged),
         priority_in_top_10=in_top_10,
         priority_group_set=bool(priority_terms),
-        visibility_percent=float(latest_summary[0]) if latest_summary else None,
-        visibility_percent_90d_ago=_nearest_reading(
-            db,
-            client.id,
-            FactSerSiteSummary,
-            FactSerSiteSummary.visibility_percent,
-            today - timedelta(days=90),
-            TREND_TOLERANCE_DAYS,
-        ),
+        visibility_percent=own_now,
+        visibility_percent_90d_ago=own_visibility.nearest(db, client.id, today - timedelta(days=90), TREND_TOLERANCE_DAYS),
         impressions_28d=impr_28d,
         impressions_prior_28d=impressions(prior_start, prior_end),
         priority_pages=len(assessed_pages),

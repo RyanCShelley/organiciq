@@ -1,6 +1,7 @@
 import { CoverageDonut } from "@/components/bi/Charts";
 import { StatCard } from "@/components/review/Sections";
 import type { Bi } from "@/lib/bi";
+import { engineLabel } from "@/lib/review";
 
 const day = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 
@@ -22,7 +23,7 @@ export function ShowingUp({ keywords, ai }: { keywords: Bi["keywords"] | null; a
           {cov ? (
             <>
               <div className="mt-3"><CoverageDonut bands={cov.end} tracked={cov.tracked} /></div>
-              <p className="mt-3 text-xs text-[var(--text-secondary)]"><strong>{improved}</strong> improving, <strong>{declined}</strong> declining, of {cov.tracked} tracked keywords.{keywords?.to ? ` Positions on ${day(keywords.to)}.` : ""} A keyword not found in the top 100 counts as outside.</p>
+              <p className="mt-3 text-xs text-[var(--text-secondary)]"><strong>{improved}</strong> improving, <strong>{declined}</strong> declining, of {cov.tracked} tracked keywords.{keywords?.to ? ` Positions on ${day(keywords.to)}, ${engineLabel(keywords.engine)}.` : ` ${engineLabel(keywords?.engine)}.`} A keyword not found in the top 100 counts as outside.</p>
             </>
           ) : (
             <p className="mt-3 text-sm text-[var(--text-secondary)]">The rank tracker has no check inside this month.</p>

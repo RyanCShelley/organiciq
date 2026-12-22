@@ -36,6 +36,7 @@ from app.models.schema_tools import ContentState
 from app.models.seranking import FactSerKeyword
 from app.models.watchlist import WatchlistBucket, WatchlistKeyword
 from app.services import refresh_signals as rs
+from app.services.rank_engine import on_primary, ranked as ser_ranked
 from app.services.content_depth import score_content_depth
 from app.services.page_diagnostic import read_page
 
@@ -115,9 +116,10 @@ def watch_by_page(db: Session, client: Client) -> dict[str, list[dict[str, Any]]
     """
     brand = vc.brand_keys(client)
     best: dict[tuple[str, str], FactSerKeyword] = {}
-    for row in db.query(FactSerKeyword).filter(FactSerKeyword.client_id == client.id, FactSerKeyword.is_tracked.is_(True), FactSerKeyword.ranking_url.isnot(None)):
+    for row in db.query(FactSerKeyword).filter(FactSerKeyword.client_id == client.id, FactSerKeyword.is_tracked.is_(True), FactSerKeyword.ranking_url.isnot(None),
+                                     on_primary(db, client.id, FactSerKeyword.site_engine_id)):
         term = " ".join((row.keyword or "").lower().split())
-        if not term or row.current_position is None or vc.is_brand(term, brand):
+        if not term or ser_ranked(row.current_position) is None or vc.is_brand(term, brand):
             continue
         key = (normalize_url(row.ranking_url or ""), term)
         held = best.get(key)
@@ -126,11 +128,13 @@ def watch_by_page(db: Session, client: Client) -> dict[str, list[dict[str, Any]]
     pages: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for (url, term), row in best.items():
         pos = float(row.current_position)
-        drop = (pos - float(row.previous_position)) if row.previous_position is not None else 0.0
+        # 0, missing or beyond 100 (SE Ranking's 101) before: it wasn't ranking, so there is no drop to measure.
+        before = ser_ranked(row.previous_position)
+        drop = (pos - before) if before is not None else 0.0
         slipping = drop >= WATCH_DROP and pos <= WATCH_SLIPPING_MAX_POSITION
         striking = WATCH_STRIKING[0] <= pos <= WATCH_STRIKING[1]
         if slipping or striking:
-            pages[url].append({"term": term, "position": round(pos, 1), "change": round(-drop, 1) if row.previous_position is not None else None, "slipping": slipping, "striking": striking,
+            pages[url].append({"term": term, "position": round(pos, 1), "change": round(-drop, 1) if before is not None else None, "slipping": slipping, "striking": striking,
                                "volume": int(row.volume) if row.volume is not None else None})
     for rows in pages.values():
         rows.sort(key=lambda r: (not r["slipping"], r["position"]))
@@ -166,9 +170,10 @@ def target_terms(db: Session, client: Client) -> list[dict[str, Any]]:
 def ranked_terms(db: Session, client: Client) -> dict[str, set[str]]:
     """The terms each page is tracked as ranking for, at any position."""
     pages: dict[str, set[str]] = defaultdict(set)
-    for row in db.query(FactSerKeyword).filter(FactSerKeyword.client_id == client.id, FactSerKeyword.is_tracked.is_(True), FactSerKeyword.ranking_url.isnot(None)):
+    for row in db.query(FactSerKeyword).filter(FactSerKeyword.client_id == client.id, FactSerKeyword.is_tracked.is_(True), FactSerKeyword.ranking_url.isnot(None),
+                                     on_primary(db, client.id, FactSerKeyword.site_engine_id)):
         term = " ".join((row.keyword or "").lower().split())
-        if term and row.current_position is not None:
+        if term and ser_ranked(row.current_position) is not None:
             pages[normalize_url(row.ranking_url or "")].add(term)
     return pages
 

@@ -14,7 +14,8 @@ from app.ingestion.seranking import client as ser_client
 from app.ingestion.seranking.features import extract_features_by_keyword
 from app.models.integration import Integration, IntegrationProvider
 from app.models.job import SyncJob
-from app.models.seranking import StagingSerCompetitor, StagingSerKeyword, StagingSerPosition, StagingSerSiteSummary
+from app.models.client import Client
+from app.models.seranking import OWN_SITE_COMPETITOR_ID, StagingSerCompetitor, StagingSerKeyword, StagingSerPosition, StagingSerSiteSummary
 
 
 def _api_key() -> str:
@@ -313,6 +314,8 @@ def fetch_seranking_search(db: Session, job: SyncJob) -> tuple[int, int, int, in
 
     competitors = ser_client.list_competitors(api_key, site_id)
     competitor_rows: list[dict[str, Any]] = []
+    client_row = db.get(Client, job.client_id)
+    own_domain = _normalize_ser_domain(client_row.domain if client_row else None)
     metric_date = job.end_date
     for eid in engine_ids:
         metrics_payload = None
@@ -349,6 +352,23 @@ def fetch_seranking_search(db: Session, job: SyncJob) -> tuple[int, int, int, in
                     "name": _as_str(comp.get("name") or comp.get("title")),
                     "url": _as_str(comp.get("url") or comp.get("domain")),
                     "visibility": visibility,
+                    "metric_date": metric_date,
+                }
+            )
+
+        # The client's own site from the same payload, so it is on the competitors' scale and engine (like for like).
+        # Rows without the client's domain mean it is in no top 10 that day: 0, as for a competitor.
+        if has_metrics and own_domain and eid:
+            own = metrics_by_domain.get(own_domain) or {}
+            own_visibility = _as_decimal(own.get("visibility") or own.get("search_visibility"))
+            competitor_rows.append(
+                {
+                    "raw": {"own_site": True, "metrics": own},
+                    "site_engine_id": eid,
+                    "competitor_id": OWN_SITE_COMPETITOR_ID,
+                    "name": client_row.client_name if client_row else None,
+                    "url": own_domain,
+                    "visibility": own_visibility if own_visibility is not None else Decimal("0"),
                     "metric_date": metric_date,
                 }
             )
