@@ -68,7 +68,7 @@ function Competitors({ rows, brand }: { rows: ExecCompetitor[]; brand: string })
               <td className="px-4 py-3">{r.is_self ? brand : r.name}{r.is_self ? <span className="ml-2 text-xs font-bold text-[var(--brand-teal-hover)]">You</span> : null}</td>
               <td className="px-4 py-3"><div className="flex items-center gap-3"><div className="h-2 w-28 rounded-full bg-slate-100"><div className={`h-2 rounded-full ${r.is_self ? "bg-[var(--brand-teal)]" : "bg-[var(--brand-navy-line)]"}`} style={{ width: `${(r.visibility / max) * 100}%` }} /></div><span className="tabular-nums">{r.visibility.toFixed(1)}%</span></div></td>
               <td className={`px-4 py-3 text-right tabular-nums ${r.change_pct == null ? "text-[var(--text-secondary)]" : r.change_pct >= 0 ? TONE.good : TONE.bad}`}>{r.change_pct == null ? "Not tracked" : `${r.change_pct > 0 ? "+" : ""}${r.change_pct.toFixed(0)}%`}</td>
-              <td className="px-4 py-3 text-right tabular-nums">{r.ai_share_pct == null ? "Not named" : `${Math.round(r.ai_share_pct)}%`}</td>
+              <td className="px-4 py-3 text-right tabular-nums" title={r.ai_share_pct == null ? "Not a competitor the AI tracker watches, or no answer named any brand" : undefined}>{r.ai_share_pct == null ? "–" : `${Math.round(r.ai_share_pct)}%`}</td>
             </tr>
           ))}
         </tbody>

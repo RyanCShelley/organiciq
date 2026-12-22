@@ -1,4 +1,5 @@
-export type Pair = { current: number; previous: number | null; delta: number | null };
+/** previous is null when there was no earlier reading (or no valid answers then): unknown, never 0. */
+export type Pair = { current: number | null; previous: number | null; delta: number | null };
 
 export type LlmRunInfo = {
   id: string;

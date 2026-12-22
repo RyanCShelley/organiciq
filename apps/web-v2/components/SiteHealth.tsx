@@ -678,15 +678,18 @@ function OverviewTab({
   const healthyPages = Math.max(0, totalCrawled - (data.by_page?.length ?? 0));
   const healthyPct = totalCrawled > 0 ? Math.round((healthyPages / totalCrawled) * 100) : 0;
 
-  const citationSig = data.geo.signals.find((s) => s.key === "citation");
-  const citationDetail = (citationSig?.detail ?? {}) as { cited?: number; answers?: number };
-  const answersTotal = citationDetail.answers ?? data.geo.answers?.answers ?? 0;
-  const answersCited = citationDetail.cited ?? 0;
+  // Valid answers only (no errors, empty answers or prompts that name the brand), the same set every AI figure uses.
+  const answersTotal = data.geo.answers?.answers ?? 0;
+  const answersCited = data.geo.answers?.cited_answers ?? 0;
   const citedPct = answersTotal > 0 ? Math.round((answersCited / answersTotal) * 100) : 0;
 
   const platformsNaming = data.geo.answers?.platforms_naming ?? [];
-  const platformsTotal = 4;
-  const brandPct = Math.round((platformsNaming.length / platformsTotal) * 100);
+  // The platforms the run actually asked, not a fixed four. Reports saved before this was recorded keep the old four.
+  const platformsAsked = data.geo.answers?.platforms_asked ?? [];
+  const platformsTotal = data.geo.answers?.platforms_asked
+    ? Math.max(platformsAsked.length, platformsNaming.length)
+    : 4;
+  const brandPct = platformsTotal > 0 ? Math.round((platformsNaming.length / platformsTotal) * 100) : 0;
 
   const doneCount = toFix.filter((f) => issueStatus[f.id] === "done").length;
   const sentCount = toFix.filter((f) => issueStatus[f.id] === "sent").length;
@@ -749,12 +752,12 @@ function OverviewTab({
             note={`${healthyPct}% have zero open SEO or GEO issues`}
           />
           <HeadlineCard
-            eyebrow="AI answers citing you"
+            eyebrow="AI answers citing your site"
             value={answersTotal > 0 ? String(answersCited) : "—"}
             ofTotal={answersTotal > 0 ? `of ${answersTotal} answers` : "No LLM run yet"}
             pct={citedPct}
             barColor={answersTotal > 0 ? overviewColor(citedPct) : "#d3d7d9"}
-            note={answersTotal > 0 ? `${citedPct}% citation rate across prompts` : "Run LLM visibility to measure"}
+            note={answersTotal > 0 ? `${citedPct}% of valid answers carry your site's address` : "Run LLM visibility to measure"}
           />
           <HeadlineCard
             eyebrow="Brand known by AI"
@@ -765,7 +768,9 @@ function OverviewTab({
             note={
               platformsNaming.length > 0
                 ? platformsNaming.join(", ")
-                : "ChatGPT, Claude, Gemini, Perplexity"
+                : platformsAsked.length > 0
+                  ? `None of ${platformsAsked.join(", ")}`
+                  : "No platform names the brand"
             }
           />
           <HeadlineCard

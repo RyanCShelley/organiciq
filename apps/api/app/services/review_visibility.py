@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 from app.models.bing_stats import FactBingQueryStat
 from app.models.client import Client
 from app.models.gsc import FactGscQueryPage
-from app.llm_visibility.report import headline
+from app.llm_visibility.report import _valid, headline
 from app.models.llm_visibility import LlmResponse, LlmRun
 from app.models.watchlist import WatchlistBucket, WatchlistKeyword
 from app.services.monthly_review import parse_month, pct_change, previous_month
@@ -190,7 +190,7 @@ def _term_ai(prompt: str | None, rows: list[Any], prev: list[Any] | None, prev_s
     def tally(source: list[Any] | None) -> tuple[int, int, int] | None:
         if source is None:
             return None
-        mine = [r for r in source if r.visibility_type and r.visibility_type != "Error" and not getattr(r, "asked_by_name", False) and key_of(r.query_text) == key]
+        mine = [r for r in _valid(source) if key_of(r.query_text) == key]
         if not mine:
             return None
         return len(mine), sum(bool(r.url_cited) for r in mine), sum(bool(r.brand_mentioned) for r in mine)
@@ -200,8 +200,8 @@ def _term_ai(prompt: str | None, rows: list[Any], prev: list[Any] | None, prev_s
         return None
     # One run gives one answer per platform. Pooled runs give several: a platform counts as having cited or named the brand when it did so in at least half of them.
     per_platform: dict[str, list[Any]] = defaultdict(list)
-    for r in rows:
-        if r.visibility_type and r.visibility_type != "Error" and not getattr(r, "asked_by_name", False) and key_of(r.query_text) == key:
+    for r in _valid(rows):
+        if key_of(r.query_text) == key:
             per_platform[r.platform].append(r)
     by_platform = {
         platform: {"cited": sum(bool(r.url_cited) for r in got) * 2 >= len(got), "named": sum(bool(r.brand_mentioned) for r in got) * 2 >= len(got)}

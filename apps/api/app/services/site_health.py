@@ -360,9 +360,13 @@ def _answer_signals(db: Session, client: Client) -> dict[str, Any] | None:
     run = db.query(LlmRun).filter(LlmRun.client_id == client.id, LlmRun.status == "completed").order_by(LlmRun.started_at.desc()).first()
     if run is None:
         return None
-    from app.llm_visibility.report import headline
+    from app.llm_visibility.report import _valid, headline
 
-    rows = [r for r in headline(db.query(LlmResponse).filter(LlmResponse.run_id == run.id, LlmResponse.client_id == client.id).all()) if r.visibility_type != "Error" and (r.full_response or "").strip()]
+    # The same valid answers every AI visibility figure uses: no errors, no empty answers, no prompt that already names the
+    # brand. `platforms_asked` is every platform the run asked, so "of N platforms" is the run's real count, not a fixed 4.
+    answered = headline(db.query(LlmResponse).filter(LlmResponse.run_id == run.id, LlmResponse.client_id == client.id).all())
+    asked = sorted({_platform_name(r.platform) for r in answered})
+    rows = [r for r in _valid(answered) if (r.full_response or "").strip()]
     if not rows:
         return None
     saved = db.query(ClientLlmSettings.brand_name).filter(ClientLlmSettings.client_id == client.id).scalar()
@@ -386,6 +390,7 @@ def _answer_signals(db: Session, client: Client) -> dict[str, Any] | None:
         "run_date": run.started_at.date().isoformat(), "answers": len(rows),
         "citation": min(100, round(cited / len(rows) * 100)), "depth": min(100, round(sum(depth) / len(depth))),
         "attribution": min(100, round(attributed / len(rows) * 100)), "graph": min(len(platforms) * 25, 100), "platforms_naming": sorted(platforms),
+        "platforms_asked": asked,
     }
 
 
@@ -510,7 +515,7 @@ def _geo_with_items(db: Session, client: Client) -> tuple[dict[str, Any], dict[s
         {"key": "crawler", "label": "AI-crawler access", "weight": GEO_WEIGHTS["crawler"], "score": crawler, "measured": True, "detail": {"blocked": blocked}, "note": "20 points off for each of GPTBot, CCBot, Google-Extended, ChatGPT-User and Anthropic blocked in robots.txt."},
     ]
     for key, label, note in (
-        ("citation", "Citation", "Answers that carry the site's address."),
+        ("citation", "Citation", "Valid answers (no errors, empty answers or prompts that name the brand) that carry the site's address."),
         ("depth", "Content depth", "How much specific detail the answers give."),
         ("graph", "Knowledge graph presence", "25 points for each platform that names the brand (4 platforms is full marks)."),
         ("attribution", "Source attribution", "Answers that attribute their sources."),

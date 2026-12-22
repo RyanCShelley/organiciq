@@ -42,7 +42,16 @@ export type ShData = {
   crawl_date: string;
   crawl: { date: string; pages: number; limit: number; hit_limit: boolean };
   seo: { score: number; grade: string; checks: ShCheck[]; pages: number };
-  geo: { score: number; grade: string; signals: ShSignal[]; partial: boolean; answers: { run_date: string; answers: number; platforms_naming: string[] } | null };
+  geo: { score: number; grade: string; signals: ShSignal[]; partial: boolean; answers: {
+    run_date: string;
+    /** Valid answers: no errors, no empty answers, no prompts that already name the brand. */
+    answers: number;
+    /** Valid answers that carry the site's address. */
+    cited_answers?: number;
+    platforms_naming: string[];
+    /** Every platform the run asked; older stored reports lack it. */
+    platforms_asked?: string[];
+  } | null };
   previous: { month: string; seo: number; geo: number; crawl_date: string } | null;
   changes: ShChange[];
   by_page?: ShPageEntry[];

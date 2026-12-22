@@ -94,6 +94,27 @@ def test_geo_answer_signals_come_from_the_latest_ai_run(db, client_a):
     assert by["depth"]["score"] == 45 and geo["partial"] is False  # a year 20, over 300 characters 15, over 600 characters 10
 
 
+def test_ai_answers_citing_you_use_the_shared_valid_answers_and_the_runs_platform_count(db, client_a):
+    seed(db, client_a)
+    run = LlmRun(client_id=client_a.id, status="completed")
+    db.add(run)
+    db.flush()
+    domain = sh.bare_domain(client_a.domain)
+    for platform, vis, text, named in (
+        ("openai", "Mentioned", f"See {domain} for prices.", False),
+        ("gemini", "Not visible", "Try a local firm.", False),
+        ("anthropic", "Mentioned", f"{domain} says so.", True),  # names the brand in the prompt: a brand check, left out
+        ("perplexity", "Error", None, False),  # asked, failed: counted as asked, not as an answer
+    ):
+        db.add(LlmResponse(run_id=run.id, client_id=client_a.id, query_text=f"q-{platform}", platform=platform, visibility_type=vis,
+                           brand_mentioned=vis == "Mentioned", url_cited=False, full_response=text, asked_by_name=named))
+    db.commit()
+    answers = sh.geo_readiness(db, client_a)["answers"]
+    assert answers["answers"] == 2 and answers["cited_answers"] == 1
+    assert answers["platforms_asked"] == ["ChatGPT", "Claude", "Gemini", "Perplexity"]
+    assert answers["platforms_naming"] == ["ChatGPT"]
+
+
 def test_the_month_is_kept_locked_when_over_and_compared_with_the_month_before(client, db, client_a, admin_user):
     seed(db, client_a)
     h = client_header(client_a.id, admin_user.email)

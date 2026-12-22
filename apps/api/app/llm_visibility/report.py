@@ -44,9 +44,25 @@ def reading_comparison(rows: Iterable[Any]) -> list[dict[str, Any]]:
     return [{"platform": p, "memory": v.get("memory"), "search": v.get("search")} for p, v in sorted(by.items())]
 
 
+def _empty(r: Any) -> bool:
+    """An answer the platform returned with nothing in it: no text and no sources. It says nothing about the brand, so
+    it is not a "not visible" reading. Only rows whose text is known to be blank count (a row read without its text
+    is not treated as empty)."""
+    text = getattr(r, "full_response", None)
+    return (
+        r.visibility_type not in VISIBLE
+        and isinstance(text, str)
+        and not text.strip()
+        and not (getattr(r, "cited_urls", None) or [])
+    )
+
+
 def _valid(rows: Iterable[Any]) -> list[Any]:
-    """Answers that say something about discovery: not errors, and not prompts that already named the brand."""
-    return [r for r in rows if r.visibility_type and r.visibility_type != "Error" and not getattr(r, "asked_by_name", False)]
+    """Answers that say something about discovery: not errors, not empty answers, and not prompts that already named the brand."""
+    return [
+        r for r in rows
+        if r.visibility_type and r.visibility_type != "Error" and not getattr(r, "asked_by_name", False) and not _empty(r)
+    ]
 
 
 def brand_check(rows: Iterable[Any]) -> dict[str, Any]:
@@ -108,8 +124,9 @@ def _platform_bucket(rows: list[Any]) -> dict[str, dict[str, float]]:
     return out
 
 
-def _rate(b: dict[str, float]) -> float:
-    return round(b["visible"] / b["n"], 4) if b["n"] else 0.0
+def _rate(b: dict[str, float] | None) -> float | None:
+    """Visible answers ÷ valid answers. Unknown (None) with no valid answers, never 0%."""
+    return round(b["visible"] / b["n"], 4) if b and b["n"] else None
 
 
 def _rank(b: dict[str, float]) -> float | None:
@@ -129,7 +146,8 @@ def platform_deltas(current: list[Any], previous: list[Any] | None, prev_scale: 
                 "by_type": {"cited_mentioned": int(c["cm"]), "cited": int(c["c"]), "mentioned": int(c["m"]), "not_visible": int(c["nv"])},
                 "mentions": _pair(c["mentions"], p["mentions"] if p else (0 if prev is not None else None), prev_scale),
                 "citations": _pair(c["citations"], p["citations"] if p else (0 if prev is not None else None), prev_scale),
-                "visibility_rate": _pair(_rate(c), _rate(p) if p else (0.0 if prev is not None else None)),
+                # A platform with no valid answers last time has no previous rate: unknown, not 0%.
+                "visibility_rate": _pair(_rate(c), _rate(p)),
                 "avg_brand_rank": {"current": _rank(c), "previous": _rank(p) if p else None},
             }
         )

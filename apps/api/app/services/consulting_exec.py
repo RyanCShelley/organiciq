@@ -24,6 +24,7 @@ from app.models.watchlist import WatchlistBucket, WatchlistKeyword
 from app.services import consulting_performance as cp
 from app.services import consulting_site_health
 from app.services import monthly_review, review_visibility
+from app.services.competitors import bare_domain
 from app.services.schema_pages import key_of
 from app.services.rank_engine import on_primary
 
@@ -153,6 +154,43 @@ def _read_out(t: dict[str, Any]) -> str:
     return "Present, with room to grow." + lead
 
 
+def _name_key(value: str | None) -> str:
+    """A name or domain reduced to compare SE Ranking competitors with AI tracker brands: "https://www.acme-plumbing.com/" and
+    "Acme Plumbing" both become "acmeplumbing"."""
+    v = (value or "").strip().lower()
+    if " " not in v and "." in v:
+        v = bare_domain(v).split(".")[0]
+    return "".join(ch for ch in v if ch.isalnum())
+
+
+def _ai_share_lookup(db: Session, client: Client, vendors: list[dict[str, Any]]) -> Any:
+    """Find an SE Ranking competitor's AI share of voice.
+
+    SE Ranking names competitors by domain; the AI tracker names them by brand (its saved name for that domain, or the domain's
+    stem). A competitor is matched through the tracker's own domain → name list first, then by normalised name. A competitor the
+    tracker watches but no answer named has 0%; one the tracker does not watch has None, so it is not shown as "not named".
+    """
+    from app.llm_visibility.runner import brand_config
+
+    shares = {v["name"]: v["share_pct"] for v in vendors if not v["is_self"]}
+    any_named = any(v["share_pct"] is not None for v in vendors)
+    by_key = {_name_key(n): sh for n, sh in shares.items()}
+    tracked: dict[str, str] = {}
+    names = [name for name, _ in brand_config(db, client).competitors]
+    for domain, name in zip(client.competitor_domains or [], names):
+        tracked[_name_key(domain)] = name
+        tracked.setdefault(_name_key(name), name)
+
+    def lookup(se_name: str) -> float | None:
+        key = _name_key(se_name)
+        name = tracked.get(key)
+        if name is not None:
+            return shares.get(name, 0.0 if any_named else None)
+        return by_key.get(key)
+
+    return lookup
+
+
 def build(db: Session, client: Client, month: str) -> dict[str, Any]:
     monthly_review.parse_month(month)
     prev3 = cp._shift(month, -3)
@@ -168,9 +206,10 @@ def build(db: Session, client: Client, month: str) -> dict[str, Any]:
     ours_now, ours_then = _site_visibility(db, client, month), _site_visibility(db, client, prev3)
     comp_now = _competitor_visibility(db, client, month)
     shares = {v["name"]: v["share_pct"] for v in vendors}
+    ai_share = _ai_share_lookup(db, client, vendors)
     competitors = []
     for cid, c in comp_now.items():
-        competitors.append({"name": c["name"], "is_self": False, "visibility": c["visibility"], "change_pct": None, "ai_share_pct": shares.get(c["name"])})
+        competitors.append({"name": c["name"], "is_self": False, "visibility": c["visibility"], "change_pct": None, "ai_share_pct": ai_share(c["name"])})
     competitors.sort(key=lambda r: -r["visibility"])
     if ours_now is not None:
         competitors.insert(0, {"name": brand, "is_self": True, "visibility": ours_now, "change_pct": cp._pct(ours_now, ours_then), "ai_share_pct": shares.get(brand)})

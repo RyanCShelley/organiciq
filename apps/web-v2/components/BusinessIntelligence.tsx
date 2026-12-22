@@ -363,7 +363,7 @@ export function BusinessIntelligence({ client, from, to, channel, data, error, a
         <>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <Kpi
-              label="Visibility: top 10"
+              label="Keywords in the top 10"
               value={cov ? pct(top10(cov.end, cov.tracked)) : "–"}
               change={cov ? <Points now={top10(cov.end, cov.tracked)} before={top10(cov.start, cov.tracked)} /> : undefined}
               note={cov ? `${cov.end.top3 + cov.end.top10} of ${cov.tracked} tracked keywords` : "the rank tracker has no check in this range"}

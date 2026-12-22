@@ -389,3 +389,17 @@ def test_selected_or_committed_retainer_work_still_reserves_page(db, client, cli
     assert "already has retainer work" in response.text
     db.refresh(row)
     assert not row.record["plan_review"]["approved_at"]
+
+
+def test_a_prompt_that_names_the_brand_is_never_a_g1_gap(db, client_a):
+    """A brand check that does not mention the brand is no discovery gap, so G-1 skips it."""
+    from app.schemas.watchlist import WatchTargetUpdate
+    from app.services.monthly_run import build_record
+    from app.services.watchlist import write
+    from tests.test_dashboard_phase6 import _llm_run
+
+    _llm_run(db, client_a.id, date(2026, 9, 20), [("openai", "Is Acme any good?", "Not visible", False, True)])
+    write(db, client_a, WatchTargetUpdate(kind="prompt", text="Is Acme any good?", provider="openai",
+        state="existing", target_url="https://example.com/service", priority=True, observation={}))
+    record = build_record(db, client_a, today=date(2026, 9, 30))
+    assert not any(x["id"] == "G-1" for x in record["findings"])

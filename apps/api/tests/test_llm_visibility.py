@@ -74,6 +74,25 @@ def test_platform_deltas_compare_with_the_previous_run():
     assert report.platform_deltas(cur, None)[0]["visibility_rate"]["previous"] is None
 
 
+def test_an_empty_answer_is_not_a_valid_answer():
+    blank = row("q", "Gemini", "Not visible")
+    blank.full_response = "   "
+    blank.cited_urls = []
+    said_nothing_useful = row("q", "Claude", "Not visible")
+    said_nothing_useful.full_response = "I can't help with that."
+    unread = row("q", "Perplexity", "Not visible")  # read without its text: not known to be empty
+    rows = [row("q", "ChatGPT", "Mentioned"), blank, said_nothing_useful, unread]
+    assert report._valid(rows) == [rows[0], said_nothing_useful, unread]
+    assert report.summary(rows, None)["visibility_rate"]["current"] == round(1 / 3, 4)
+
+
+def test_a_platform_with_no_valid_answers_last_time_has_no_previous_rate():
+    cur = [row("q1", "ChatGPT", "Mentioned")]
+    prev = [row("q1", "ChatGPT", "Error")]
+    p = report.platform_deltas(cur, prev)[0]
+    assert p["visibility_rate"] == {"current": 1.0, "previous": None, "delta": None}
+
+
 def test_share_of_voice_is_per_topic_cluster_and_includes_competitors():
     cur = [row("q1", "ChatGPT", "Mentioned", comps=["Rival"]), row("q2", "ChatGPT", "Not visible", comps=["Rival"])]
     sov = {r["brand"]: r for r in report.share_of_voice(cur, None, "Absolutely Natural")}
