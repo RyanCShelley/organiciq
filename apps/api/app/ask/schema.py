@@ -39,6 +39,8 @@ TABLES = (
     "llm_runs",
     "llm_responses",
     "conversion_definitions",
+    "lead_exclusions",
+    "ser_site_engines",
     "watchlist_buckets",
     "watchlist_keywords",
     "annotations",

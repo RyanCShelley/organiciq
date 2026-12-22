@@ -573,8 +573,8 @@ def test_top_pages_keeps_high_traffic_non_converters(db, client_a):
     assert "https://example.com/busy" in by_url, "zero-conversion traffic page was dropped"
     assert "https://example.com/converts" in by_url
     assert by_url["https://example.com/converts"]["ga4_key_events"] == 10
-    assert by_url["https://example.com/converts"]["session_key_event_rate"] == 10.0
-    assert by_url["https://example.com/busy"]["session_key_event_rate"] == 0.0
+    assert by_url["https://example.com/converts"]["lead_events_per_100_sessions"] == 10.0
+    assert by_url["https://example.com/busy"]["lead_events_per_100_sessions"] == 0.0
 
 
 def test_top_pages_ranks_converter_above_equal_traffic_page(db, client_a):
@@ -706,7 +706,7 @@ def test_page_comparison_reads_the_entire_previous_cohort(db, client_a):
     assert row["page"] == target
     assert row["previous_ga4_sessions"] == 2
     assert row["previous_ga4_key_events"] == 1
-    assert row["previous_session_key_event_rate"] == 50
+    assert row["previous_lead_events_per_100_sessions"] == 50
 
 
 def test_page_comparison_missing_coverage_is_not_a_zero(db, client_a):
@@ -721,7 +721,7 @@ def test_page_comparison_missing_coverage_is_not_a_zero(db, client_a):
     row = _top_pages(db, client_a.id, None, window, lead_events=["generate_lead"], previous_ga4_period=(date(2026, 8, 2), date(2026, 8, 31)))[0]
     assert row["previous_ga4_sessions"] == 0
     assert row["previous_ga4_key_events"] == 0
-    assert row["previous_session_key_event_rate"] is None
+    assert row["previous_lead_events_per_100_sessions"] is None
 
 
 def test_service_reporting_channel_path_loads_coverage_helper(db, client_a, monkeypatch):

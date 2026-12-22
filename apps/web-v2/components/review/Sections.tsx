@@ -309,10 +309,12 @@ export function TrafficCards({ review, cards }: { review: Review; cards: Scoreca
 export function LeadsCards({ review, cards }: { review: Review; cards: Scorecards }) {
   const c = cards.conversions;
   const prior = monthLabel(cards.previous_month).split(" ")[0];
+  const showsRevenue = review.shows_revenue ?? (review.model === "ecommerce" || review.model === "both");
   const rev = review.revenue?.status === "measured" ? review.revenue : null;
+  const revenueReason = review.revenue?.status === "unavailable" ? review.revenue.reason : "GA4 did not return revenue for this month.";
   const noun = c.noun.charAt(0).toUpperCase() + c.noun.slice(1);
   return (
-    <div className="grid gap-3 @3xl:grid-cols-2">
+    <div className={`grid gap-3 ${showsRevenue ? "@3xl:grid-cols-3" : "@3xl:grid-cols-2"}`}>
       <StatCard
         label={noun}
         source="GA4"
@@ -323,24 +325,28 @@ export function LeadsCards({ review, cards }: { review: Review; cards: Scorecard
         note={c.goal ? `${c.goal_progress_pct != null ? `${Math.round(c.goal_progress_pct)}% of ` : ""}${num(c.goal)} · goal for the period` : undefined}
         facts={c.top.map((r) => [r.label, <>{num(r.count)}<Delta key="d" pct={r.change_pct} /></>] as [string, ReactNode])}
       />
-      {rev ? (
-        <StatCard
-          label="Revenue"
-          source="GA4"
-          value={money(rev.revenue.current)}
-          change={rev.revenue.change_pct}
-          changeNote={rev.revenue.previous != null ? `vs ${prior} · was ${money(rev.revenue.previous)}` : undefined}
-          facts={[["Through organic search", money(rev.organic_revenue.current)]]}
-        />
-      ) : (
-        <StatCard
-          label="Lead rate"
-          source="GA4 · visits with a lead"
-          value={review.conversion_rate.current == null ? "–" : `${num(review.conversion_rate.current, 2)}%`}
-          change={review.conversion_rate.change_pct}
-          changeNote={review.conversion_rate.previous != null ? `vs ${prior} · was ${num(review.conversion_rate.previous, 2)}%` : undefined}
-        />
-      )}
+      <StatCard
+        label="Lead rate"
+        source="GA4 · visits with a lead"
+        value={review.conversion_rate.current == null ? "–" : `${num(review.conversion_rate.current, 2)}%`}
+        change={review.conversion_rate.change_pct}
+        changeNote={review.conversion_rate.previous != null ? `vs ${prior} · was ${num(review.conversion_rate.previous, 2)}%` : undefined}
+        note={review.conversion_rate.current == null ? review.conversion_rate_reason ?? undefined : undefined}
+      />
+      {showsRevenue ? (
+        rev ? (
+          <StatCard
+            label="GA4 purchase revenue"
+            source="GA4"
+            value={money(rev.revenue.current)}
+            change={rev.revenue.change_pct}
+            changeNote={rev.revenue.previous != null ? `vs ${prior} · was ${money(rev.revenue.previous)}` : undefined}
+            facts={[["Through organic search", money(rev.organic_revenue.current)]]}
+          />
+        ) : (
+          <StatCard label="GA4 purchase revenue" source="GA4" value="–" note={revenueReason} />
+        )
+      ) : null}
     </div>
   );
 }

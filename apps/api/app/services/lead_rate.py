@@ -11,6 +11,8 @@ business intelligence) reads it through here, so they cannot disagree. The numer
   other conditions can't be told apart in a sessions report, so its other conditions decide.
 - Rows pulled before the column existed are NULL: "not measured", never a zero rate. A range
   with any such row has no rate until GA4 history is re-pulled.
+- While the lead events change and GA4 history is re-pulled to match (services/lead_remeasure),
+  every rate reads "remeasuring": the stored rows were measured with the old events.
 """
 
 from __future__ import annotations
@@ -27,6 +29,20 @@ from app.models.config import LeadExclusion
 from app.models.ga4 import FactGa4Traffic
 
 NOT_MEASURED = "Visits with a lead haven't been measured for this period yet; re-pull GA4 history to fill them in."
+REMEASURING = (
+    "Lead rate is being remeasured with the new lead events; it will be back when the GA4 re-pull finishes."
+)
+
+
+def remeasuring(db: Session, client_id: UUID) -> bool:
+    from app.services import lead_remeasure
+
+    return lead_remeasure.in_progress(db, client_id)
+
+
+def unavailable_reason(db: Session, client_id: UUID) -> str:
+    """Why a rate is missing: being remeasured, or never measured."""
+    return REMEASURING if remeasuring(db, client_id) else NOT_MEASURED
 
 
 def _rule_clause(rule: LeadExclusion):
@@ -69,6 +85,15 @@ class LeadRate:
     sessions: float
     lead_sessions: float | None  # None when not measured
     measured: bool
+    remeasuring: bool = False  # the lead events changed and GA4 history is being re-pulled
+
+    @property
+    def status(self) -> str:
+        return "measured" if self.measured else "remeasuring" if self.remeasuring else "not_measured"
+
+    @property
+    def reason(self) -> str | None:
+        return None if self.measured else REMEASURING if self.remeasuring else NOT_MEASURED
 
     @property
     def rate_pct(self) -> float | None:
@@ -81,13 +106,16 @@ class LeadRate:
             "sessions": self.sessions,
             "lead_sessions": self.lead_sessions,
             "lead_rate_pct": self.rate_pct,
-            "lead_rate_status": "measured" if self.measured else "not_measured",
-            "lead_rate_reason": None if self.measured else NOT_MEASURED,
+            "lead_rate_status": self.status,
+            "lead_rate_reason": self.reason,
         }
 
 
-def from_row(sessions: Any, lead_sessions: Any, unmeasured: Any) -> LeadRate:
+def from_row(sessions: Any, lead_sessions: Any, unmeasured: Any, *, held: bool = False) -> LeadRate:
+    """`held`: the client is being remeasured, so no stored rate is shown."""
     s = float(sessions or 0)
+    if held:
+        return LeadRate(sessions=s, lead_sessions=None, measured=False, remeasuring=True)
     measured = int(unmeasured or 0) == 0 and s > 0
     return LeadRate(sessions=s, lead_sessions=float(lead_sessions or 0) if measured else None, measured=measured)
 
@@ -112,7 +140,7 @@ def measure(
         q = q.filter(FactGa4Traffic.normalized_url == url)
     if urls is not None:
         q = q.filter(FactGa4Traffic.normalized_url.in_(urls))
-    return from_row(*q.one())
+    return from_row(*q.one(), held=remeasuring(db, client_id))
 
 
 def grouped(
@@ -130,7 +158,8 @@ def grouped(
     )
     if channel is not None:
         q = q.filter(FactGa4Traffic.channel == channel)
-    return {k: from_row(s, ls, un) for k, s, ls, un in q.group_by(key).all()}
+    held = remeasuring(db, client_id)
+    return {k: from_row(s, ls, un, held=held) for k, s, ls, un in q.group_by(key).all()}
 
 
 def rate_pct(lead_sessions: float | None, sessions: float | None) -> float | None:

@@ -106,14 +106,17 @@ def totals(db: Session, client: Client, start: date, end: date, events: list[str
     return {
         "sessions": round(sessions), "engaged": round(engaged), "engagement_rate": _rate(engaged, sessions),
         "avg_seconds": round(seconds / timed, 1) if timed > 0 else None,
-        "conversions": round(conversions), "conversion_rate": _rate(conversions, sessions),
+        # Lead events per 100 visits (repeats count): not a share of visits, so not a lead rate. The honest
+        # name is `lead_events_per_100_visits`; `conversion_rate` is the same number, kept for the frontend.
+        "conversions": round(conversions), "lead_events_per_100_visits": _rate(conversions, sessions),
+        "conversion_rate": _rate(conversions, sessions),
     }
 
 
 def with_lead_rate(db: Session, client: Client, t: dict[str, Any], start: date, end: date) -> dict[str, Any]:
     """Add the lead rate: visits with at least one key action ÷ visits, measured by GA4 for the exact range.
 
-    `conversion_rate` is key actions per 100 visits (repeats count), which is not a share of visits. When GA4
+    `lead_events_per_100_visits` (old name `conversion_rate`) is key actions per 100 visits (repeats count), which is not a share of visits. When GA4
     cannot measure the rate, `lead_rate` is None and `lead_rate_status` says why: never a made-up zero.
     """
     from app.services.lead_measurements import session_lead_measurement
@@ -218,7 +221,8 @@ def channels(db: Session, client: Client, start: date, end: date, events: list[s
                 "avg_seconds": _avg_seconds(t),
                 "conversions": round(c),
                 "conversions_before": round(conv_before.get(channel, 0.0)),
-                "conversion_rate": _rate(c, t["sessions"]),
+                "lead_events_per_100_visits": _rate(c, t["sessions"]),
+                "conversion_rate": _rate(c, t["sessions"]),  # same number; old name kept for the frontend
                 "lead_rate": _lead_rate(rates.get(channel)),
             }
         )
@@ -248,7 +252,8 @@ def landing_pages(db: Session, client: Client, start: date, end: date, events: l
                 "engagement_rate": _rate(t["engaged"], t["sessions"]),
                 "avg_seconds": _avg_seconds(t),
                 "conversions": round(c),
-                "conversion_rate": _rate(c, t["sessions"]),
+                "lead_events_per_100_visits": _rate(c, t["sessions"]),
+                "conversion_rate": _rate(c, t["sessions"]),  # same number; old name kept for the frontend
                 "lead_rate": _lead_rate(rates.get(url)),
             }
         )

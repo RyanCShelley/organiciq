@@ -91,7 +91,7 @@ def shape(review: dict[str, Any], cards: dict[str, Any]) -> dict[str, Any]:
     noun = conv.get("noun") or "leads"
     l_rows = []
     if conv.get("headline") is not None:
-        l_rows.append(_m(f"{noun[:1].upper() + noun[1:]} tracked", conv.get("headline"), conv.get("previous"), conv.get("change_pct"), source="Google Analytics key events"))
+        l_rows.append(_m(f"{noun[:1].upper() + noun[1:]} tracked", conv.get("headline"), conv.get("previous"), conv.get("change_pct"), source="Google Analytics: this client's lead events"))
     rate = conv.get("conversion_rate") or {}
     if rate.get("current") is not None:
         l_rows.append(_m("Lead rate", rate.get("current"), rate.get("previous"), rate.get("change_pct"), source="Google Analytics", unit="%"))

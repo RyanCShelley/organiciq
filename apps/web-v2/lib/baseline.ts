@@ -164,6 +164,9 @@ export type PillarsSnapshot = {
     total: WindowPair;
     lead_rate_30d_pct: number | null;
     lead_rate_90d_pct: number | null;
+    /** "measured", "not_measured" or "remeasuring" (lead events changed; GA4 history is being re-pulled). */
+    lead_rate_status?: string;
+    lead_rate_reason?: string | null;
     by_event: Array<{ event_name: string } & WindowPair>;
   };
 };

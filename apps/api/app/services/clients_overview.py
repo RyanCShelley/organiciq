@@ -18,7 +18,7 @@ from app.schemas.v2_overview import (
     ClientsOverviewOut,
     ClientsOverviewWindowOut,
 )
-from app.services import lead_exclusions, lead_goals
+from app.services import lead_conversions, lead_exclusions, lead_goals
 from app.services.plan_allowances import resolve_plan_allowances
 
 
@@ -177,18 +177,8 @@ def build_clients_overview(
     allowed_pairs: set[tuple[UUID, str]] = set()
     configured_client_ids: set[UUID] = set()
     for c in clients:
-        c_defs = defs_by_client.get(c.id, [])
-        if not c_defs:
-            continue
-        if c.business_model == "ecommerce":
-            matched = [ev for ev, ct in c_defs if ct in ("ecommerce", "purchase", "order")]
-            if not matched:
-                matched = [ev for ev, ct in c_defs if ct in ("lead", "call")]
-        elif c.business_model == "both":
-            matched = [ev for ev, _ct in c_defs]
-        else:
-            matched = [ev for ev, ct in c_defs if ct in ("lead", "call")]
-
+        # The one lead definition (lead_conversions.counted_events), applied to definitions loaded for all clients at once.
+        matched = lead_conversions.counted_from(c.business_model, defs_by_client.get(c.id, []))
         for ev in matched:
             allowed_pairs.add((c.id, ev))
             configured_client_ids.add(c.id)

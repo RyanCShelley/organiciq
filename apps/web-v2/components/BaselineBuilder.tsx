@@ -1283,10 +1283,14 @@ export function BaselineBuilder({
                   footnote={`Last 30d: ${fmt(pillars.leads.total.recent_30d)}`}
                 />
                 <StatCard
-                  label="Conversion Rate"
+                  label="Lead rate"
                   primary={pillars.leads.lead_rate_90d_pct != null ? `${pillars.leads.lead_rate_90d_pct}% (90d)` : "–"}
                   secondary={pillars.leads.lead_rate_30d_pct != null ? `${pillars.leads.lead_rate_30d_pct}% (last 30d)` : undefined}
-                  footnote="Conversions / total sessions"
+                  footnote={
+                    pillars.leads.lead_rate_status === "remeasuring" && pillars.leads.lead_rate_reason
+                      ? pillars.leads.lead_rate_reason
+                      : "Visits with a lead ÷ visits"
+                  }
                 />
                 {pillars.leads.by_event.map((ev) => (
                   <StatCard

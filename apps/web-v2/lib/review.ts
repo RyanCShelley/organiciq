@@ -128,6 +128,11 @@ export type Review = {
   noun: string;
   conversions: Pair;
   conversion_rate: Pair;
+  /** "measured", "remeasuring" (lead events changed; GA4 history is being re-pulled), "unavailable", … */
+  conversion_rate_status?: string | null;
+  conversion_rate_reason?: string | null;
+  /** Ecommerce and "both" clients: show GA4 purchase revenue beside the lead rate. */
+  shows_revenue?: boolean;
   organic_conversions: Pair;
   sessions: Pair;
   organic_sessions: Pair;
