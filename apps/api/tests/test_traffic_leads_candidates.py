@@ -25,13 +25,13 @@ def ga4_lead_visits(monkeypatch):
     visits: dict[str, float] = {}
     state = {"status": "measured"}
 
-    def fake(db, client, start, end, channel):
+    def fake(db, client, start, end, channel=None):
         if state["status"] != "measured":
             return {"status": state["status"], "reason": "GA4 is not connected", "by_page": {}}
         names = lc.conversion_events(db, client.id)
         by_page: dict[str, float] = {}
         for e in db.query(FactGa4Event).filter(
-            FactGa4Event.client_id == client.id, FactGa4Event.channel == channel,
+            FactGa4Event.client_id == client.id, True if channel is None else FactGa4Event.channel == channel,
             FactGa4Event.event_name.in_(names or [""]), FactGa4Event.date >= start, FactGa4Event.date <= end,
         ):
             by_page[e.normalized_url] = by_page.get(e.normalized_url, 0.0) + float(e.event_count)
@@ -324,15 +324,16 @@ def test_missed_conversions_rank_pages_and_strong_needs_the_worst_quarter_on_bot
     assert out["counts"]["strong"] == 1 and out["counts"]["possible"] == 11
 
 
-def test_only_organic_sessions_and_conversions_count_for_leads(db, client_a):
+def test_leads_count_every_channel_not_only_organic(db, client_a):
+    """GA4's channel attribution is unreliable and paid traffic lands on the same pages, so the list counts all of it."""
     define(db, client_a)
     url = "https://shop.example/a"
     page_stats(db, client_a, url, 100, 70, 4)
-    traffic(db, client_a, date(2026, 8, 20), url, 9000, channel=PAID)
-    event(db, client_a, date(2026, 8, 20), url, 500, channel=PAID)
+    traffic(db, client_a, date(2026, 8, 20), url, 900, channel=PAID)
+    event(db, client_a, date(2026, 8, 20), url, 46, channel=PAID)
     db.commit()
     row = lc.build(db, client_a, SEP)["candidates"][0]
-    assert row["sessions"] == 100 and row["conversions"] == 4 and row["conversion_rate"] == 4.0
+    assert row["sessions"] == 1000 and row["conversions"] == 50 and row["conversion_rate"] == 5.0
 
 
 def test_a_bucket_scope_keeps_the_sites_own_norm(db, client_a):
@@ -402,13 +403,13 @@ def test_the_all_pages_table_includes_small_pages_and_says_they_were_not_compare
     assert out["all_pages_total"] == 12
 
 
-def test_the_all_pages_table_respects_a_bucket_scope_and_the_organic_filter(db, client_a):
+def test_the_all_pages_table_respects_a_bucket_scope_and_includes_paid_pages(db, client_a):
     define(db, client_a)
     build_site(db, client_a)
     traffic(db, client_a, date(2026, 8, 20), "https://shop.example/paid_only", 500, channel=PAID)
     gsc(db, client_a, "leaky thing", "https://shop.example/leaky")
     b = bucket(db, client_a, "Leaky", ["leaky thing"])
     db.commit()
-    assert all("paid_only" not in r["page"] for r in lc.build(db, client_a, SEP)["all_pages"])
+    assert any("paid_only" in r["page"] for r in lc.build(db, client_a, SEP)["all_pages"])
     scoped = lc.build(db, client_a, SEP, b.id)
     assert [r["page"].rsplit("/", 1)[-1] for r in scoped["all_pages"]] == ["leaky"]

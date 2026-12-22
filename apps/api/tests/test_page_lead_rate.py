@@ -75,3 +75,8 @@ def test_a_failed_read_is_unavailable_never_zero(db, client_a, monkeypatch):
 def test_no_lead_events_means_not_configured(db, client_a, monkeypatch):
     out = lead_sessions_by_page(db, client_a, START, END, ORG)
     assert out["status"] == "not_configured"
+
+
+def test_without_a_channel_every_channel_counts(db, client_a, monkeypatch):
+    setup(db, client_a, monkeypatch, [row("/a", 2), row("/a", 4, source="facebook", medium="paid", group="Paid Social")])
+    assert sum(lead_sessions_by_page(db, client_a, START, END)["by_page"].values()) == 6

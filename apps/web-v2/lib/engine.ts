@@ -516,7 +516,7 @@ export type LeadsCandidates = {
   unavailable?: string;
   scope?: string;
   bucket?: { id: string; name: string } | null;
-  site?: { qualifying_pages: number; median_conversion_rate: number | null; median_engagement_rate: number | null; organic_sessions: number };
+  site?: { qualifying_pages: number; median_conversion_rate: number | null; median_engagement_rate: number | null; sessions: number };
   counts: { strong: number; possible: number; listed: number; found?: number };
   candidates: LeadRow[];
   all_pages?: LeadsPageRow[];

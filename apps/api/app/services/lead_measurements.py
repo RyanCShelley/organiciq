@@ -75,8 +75,8 @@ def _excluded(rule, row) -> bool:
     return checked or bool(rule.date_from or rule.date_to)
 
 
-def lead_sessions_by_page(db, client, start, end, channel):
-    """Visits with a lead per landing page in one channel: THE page lead rate's numerator.
+def lead_sessions_by_page(db, client, start, end, channel=None):
+    """Visits with a lead per landing page (all channels, or one): THE page lead rate's numerator.
 
     Same lead events and exclusions as every other lead number, the same landing-page
     normalisation and channel classification as stored GA4 rows, so it divides cleanly by
@@ -95,7 +95,7 @@ def lead_sessions_by_page(db, client, start, end, channel):
     whole_event = {r.event_name for r in event_only}
     row_rules = [r for r in rules if r not in event_only]
     names = sorted(set(counted_events(db, client)) - whole_event)
-    base = {"basis": "sessions_with_selected_lead_event_by_landing_page", "lead_events": names, "channel": getattr(channel, "value", channel),
+    base = {"basis": "sessions_with_selected_lead_event_by_landing_page", "lead_events": names, "channel": getattr(channel, "value", channel) or "all_channels",
         "period": [start.isoformat(), end.isoformat()]}
     if not names:
         return {**base, "status": "not_configured", "by_page": {}}
@@ -127,7 +127,7 @@ def lead_sessions_by_page(db, client, start, end, channel):
         url = normalize_landing_page(row["landing_page"] or "", client.domain)
         if not url_in_scope(url, scope):
             continue
-        if classify_channel(row["source"], row["medium"], channel_rules, default_channel_group=row["channel_group"]) != channel:
+        if channel is not None and classify_channel(row["source"], row["medium"], channel_rules, default_channel_group=row["channel_group"]) != channel:
             continue
         row = {**row, "normalized_url": url}
         if any(_excluded(r, row) for r in row_rules):

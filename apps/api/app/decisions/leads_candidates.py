@@ -1,14 +1,14 @@
-"""Leads candidates: pages whose organic visitors convert or engage less than the site's own norm.
+"""Leads candidates: pages whose visitors convert or engage less than the site's own norm.
 
 From the plan, which tested this on 54 live sites:
 
 - Conversion and engagement vary too much between sites for a fixed threshold (key-event rates ran from
   0.9% to 35.4% depending on what each site counts), so every page is compared with *its own site's*
   median, never with an outside benchmark.
-- Pages with 50+ organic sessions over the quarter qualify. They are ranked by **missed conversions**:
+- Pages with 50+ sessions over the quarter qualify. They are ranked by **missed conversions**:
   sessions x (the site's median conversion rate - the page's rate).
-- A page's conversion rate is the app's one lead rate: organic visits that landed on the page and produced at
-  least one lead, divided by its organic visits. GA4 measures the visits with a lead (a visit with two form
+- A page's conversion rate is the app's one lead rate: visits that landed on the page and produced at
+  least one lead, divided by its visits. GA4 measures the visits with a lead (a visit with two form
   fills counts once); the conversions column is the lead count, test leads excluded.
 - **Strong**: the page is in the worst quartile of its site on both conversion and engagement, with 100+
   sessions. Everything else that qualifies stays on the list as **possible**, with the reason.
@@ -17,7 +17,8 @@ From the plan, which tested this on 54 live sites:
   key-event flag. With none defined there is nothing to
   measure, and the engine says so instead of guessing.
 
-Organic search sessions only, over the three months to the chosen month. For an ecommerce client a
+Every channel (paid, organic, direct and the rest), over the three months to the chosen month: GA4's
+channel attribution is unreliable and many clients run paid traffic to the same pages. For an ecommerce client a
 "conversion" is an order; the screen words it from the client's business type.
 """
 
@@ -31,7 +32,7 @@ from uuid import UUID
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.decisions.traffic_candidates import ORGANIC, add_months, bucket_pages, is_real_page
+from app.decisions.traffic_candidates import add_months, bucket_pages, is_real_page
 from app.models.client import Client
 from app.models.ga4 import FactGa4Event, FactGa4Traffic
 from app.models.watchlist import WatchlistBucket, WatchlistKeyword
@@ -40,7 +41,7 @@ from app.services.lead_measurements import lead_sessions_by_page
 
 LIST_SIZE = 20
 PAGE_MIN_SESSIONS = 10.0
-#: The all-pages table lists any page with this many organic sessions over the quarter, compared or not.
+#: The all-pages table lists any page with this many sessions over the quarter, compared or not.
 ALL_PAGES_MIN_SESSIONS = 10.0
 ALL_PAGES_SIZE = 100
 STRONG_MIN_SESSIONS = 50.0
@@ -102,7 +103,6 @@ def build(db: Session, client: Client, month: str, bucket_id: UUID | None = None
         )
         .filter(
             FactGa4Traffic.client_id == client.id,
-            FactGa4Traffic.channel == ORGANIC,
             FactGa4Traffic.date >= start,
             FactGa4Traffic.date <= end,
         )
@@ -114,7 +114,6 @@ def build(db: Session, client: Client, month: str, bucket_id: UUID | None = None
         for url, n in db.query(FactGa4Event.normalized_url, func.sum(FactGa4Event.event_count))
         .filter(
             FactGa4Event.client_id == client.id,
-            FactGa4Event.channel == ORGANIC,
             FactGa4Event.event_name.in_(events),
             FactGa4Event.date >= start,
             FactGa4Event.date <= end,
@@ -123,7 +122,7 @@ def build(db: Session, client: Client, month: str, bucket_id: UUID | None = None
         .group_by(FactGa4Event.normalized_url)
         .all()
     }
-    measured = lead_sessions_by_page(db, client, start, end, ORGANIC)
+    measured = lead_sessions_by_page(db, client, start, end)
     if measured.get("status") != "measured":
         return {
             **base,
@@ -224,7 +223,7 @@ def build(db: Session, client: Client, month: str, bucket_id: UUID | None = None
             "qualifying_pages": len(rows),
             "median_conversion_rate": None if site_conv is None else round(site_conv * 100, 2),
             "median_engagement_rate": None if site_eng is None else round(site_eng * 100, 1),
-            "organic_sessions": round(sum(v[0] for v in traffic.values())),
+            "sessions": round(sum(v[0] for v in traffic.values())),
         },
         "counts": {
             "strong": sum(1 for c in out if c["strength"] == "strong"),
@@ -236,8 +235,8 @@ def build(db: Session, client: Client, month: str, bucket_id: UUID | None = None
         "all_pages": all_pages[:ALL_PAGES_SIZE],
         "all_pages_total": len(all_pages),
         "notes": [
-            f"A page needs {int(PAGE_MIN_SESSIONS)}+ organic sessions over the three months to be listed. Each page is compared with this site's own median, never an outside benchmark.",
-            f"A page's rate is the share of its organic visits with at least one {noun['singular']} (GA4 counts a visit once, however many {noun['plural']} it produced). Missed {noun['plural']} = sessions x (the site's median rate - the page's rate). Strong means the worst quarter of the site on both conversion and engagement, with {int(STRONG_MIN_SESSIONS)}+ sessions.",
+            f"A page needs {int(PAGE_MIN_SESSIONS)}+ sessions (every channel) over the three months to be listed. Each page is compared with this site's own median, never an outside benchmark.",
+            f"A page's rate is the share of its visits, from every channel, with at least one {noun['singular']} (GA4 counts a visit once, however many {noun['plural']} it produced). Missed {noun['plural']} = sessions x (the site's median rate - the page's rate). Strong means the worst quarter of the site on both conversion and engagement, with {int(STRONG_MIN_SESSIONS)}+ sessions.",
             "Conversions are the lead events set up on Settings → Conversions & goals, with test leads excluded. Bounce rate is not shown: it is 100% minus engagement.",
             "When a bucket is chosen, its pages are the ones Search Console shows for a search containing one of its terms; the site's norm still comes from every qualifying page.",
         ],

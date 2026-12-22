@@ -367,7 +367,7 @@ export function LeadsList({
       <div className="rounded-xl border border-dashed border-[oklch(0.88_0.08_85)] bg-white p-5 text-sm text-[#4a5560]">
         <h2 className="font-[var(--font-heading)] font-bold text-[oklch(0.42_0.1_65)]">Lead rates by page are not available right now</h2>
         <p className="mt-1">
-          Each page&apos;s rate is the share of its organic visits with a {data.noun.singular}, and Google Analytics has to measure that.{" "}
+          Each page&apos;s rate is the share of its visits with a {data.noun.singular}, and Google Analytics has to measure that.{" "}
           {data.unavailable}
         </p>
       </div>
@@ -385,7 +385,7 @@ export function LeadsList({
           <p className="mt-1 text-[13px] text-[#4a5560]">
             {collapsed
               ? `${picked.length} selected · ${data.counts.strong} strong, ${data.counts.possible} possible.`
-              : `Pages whose organic visitors convert or engage less than this site's own norm. ${data.window.from} to ${data.window.to}. Counting: ${data.conversion_events.join(", ")}.`}
+              : `Pages whose visitors (every channel) convert or engage less than this site's own norm. ${data.window.from} to ${data.window.to}. Counting: ${data.conversion_events.join(", ")}.`}
           </p>
         </div>
         {collapsed ? (
@@ -418,12 +418,12 @@ export function LeadsList({
       {!collapsed && data.site ? (
         <>
           <p className="mt-3 text-sm text-[#4a5560]">
-            The site&apos;s own norm, from {data.site.qualifying_pages} pages with 50+ organic sessions: {data.site.median_conversion_rate ?? "–"}% of visits produce a {data.noun.singular} and{" "}
+            The site&apos;s own norm, from {data.site.qualifying_pages} pages with 50+ sessions: {data.site.median_conversion_rate ?? "–"}% of visits produce a {data.noun.singular} and{" "}
             {data.site.median_engagement_rate ?? "–"}% engage. A page is compared with these, not with an outside benchmark.
           </p>
           {data.candidates.length === 0 ? (
             <p className="mt-4 rounded-[10px] border border-dashed border-[#d3d7d9] bg-[#f8f8f8] p-3 text-sm text-[#4a5560]">
-              No page in this scope has 50+ organic sessions over the three months, so none can be compared.
+              No page in this scope has 50+ sessions over the three months, so none can be compared.
             </p>
           ) : (
             <>
@@ -490,9 +490,9 @@ export function LeadsList({
           )}
           <div className="mt-6 flex flex-wrap items-end justify-between gap-3">
             <div>
-              <h3 className="font-[var(--font-heading)] text-base font-bold text-[#0a0c0f]">Every page with organic visits</h3>
+              <h3 className="font-[var(--font-heading)] text-base font-bold text-[#0a0c0f]">Every page with visits</h3>
               <p className="text-xs text-[#7a838c]">
-                {data.all_pages_total ?? 0} pages with 10+ organic sessions in {data.scope}, including ones too small to be compared with the site&apos;s norm.
+                {data.all_pages_total ?? 0} pages with 10+ sessions in {data.scope}, including ones too small to be compared with the site&apos;s norm.
               </p>
             </div>
             <label className="text-xs font-semibold text-[#171a22]">
