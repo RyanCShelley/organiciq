@@ -32,6 +32,7 @@ from app.models.crawl import (
 )
 from app.models.site_health import SiteHealthSnapshot
 from app.services import geo_readiness as technical_geo
+from app.services.site_health_context import planning_context, planning_focus
 
 DEFAULT_PAGE_LIMIT = 500
 BY_PAGE_LIMIT = 500
@@ -597,7 +598,9 @@ def _geo_issue(sig_key: str, sig_label: str, item: dict[str, Any]) -> dict[str, 
 def _assemble_page_views(
     pages_issues: dict[str, list[dict[str, Any]]],
     site_wide: list[dict[str, Any]],
+    contexts: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    contexts = contexts or {}
     by_page: list[dict[str, Any]] = []
     for url, issues in pages_issues.items():
         if not issues:
@@ -616,8 +619,13 @@ def _assemble_page_views(
             "geo_count": geo_count,
             "highest_severity": highest,
             "issues": sorted_issues,
+            **({"planning_context": contexts[url]} if url in contexts else {}),
         })
-    by_page.sort(key=lambda p: (-p["issue_count"], -SEVERITY_RANK[p["highest_severity"]], p["url"]))
+    # Rank before the page cap so a critical client page cannot be crowded out.
+    by_page.sort(key=lambda p: (
+        not p.get("planning_context", {}).get("priority_page"),
+        -p["issue_count"], -SEVERITY_RANK[p["highest_severity"]], p["url"],
+    ))
     sorted_site_wide = sorted(
         site_wide,
         key=lambda i: (-SEVERITY_RANK[i["severity"]], 0 if i["source"] == "seo" else 1, i["key"], i.get("subject") or "", i["problem"]),
@@ -630,6 +638,7 @@ def _build_page_views(
     seo_findings: dict[str, Any],
     geo_payload: dict[str, Any],
     geo_items: dict[str, list[dict[str, str | None]]],
+    contexts: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     pages_issues: dict[str, list[dict[str, Any]]] = defaultdict(list)
     site_wide: list[dict[str, Any]] = []
@@ -678,7 +687,7 @@ def _build_page_views(
             else:
                 site_wide.append(issue)
 
-    return _assemble_page_views(pages_issues, site_wide)
+    return _assemble_page_views(pages_issues, site_wide, contexts)
 
 
 def _synthesize_by_page_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -754,7 +763,8 @@ def build(db: Session, client: Client) -> dict[str, Any] | None:
         return None
     seo_payload, seo_findings = _seo_with_findings(db, client, info["date"])
     geo_payload, geo_items = _geo_with_items(db, client)
-    page_views = _build_page_views(seo_payload, seo_findings, geo_payload, geo_items)
+    page_views = _build_page_views(seo_payload, seo_findings, geo_payload, geo_items,
+                                   planning_context(db, client.id, info["date"]))
     return {
         "crawl": {"date": info["date"].isoformat(), "pages": info["pages"], "limit": info["limit"], "hit_limit": info["hit_limit"]},
         "seo": seo_payload,
@@ -931,6 +941,7 @@ def for_month(
     locked = over
     return {
         **{k: v for k, v in payload.items() if k != "_comparison"}, "month": month, "locked": locked, "crawl_date": row.crawl_date.isoformat(),
+        "planning_month": _month_of(today), "planning_focus": planning_focus(db, client.id, today),
         "previous": previous,
         "changes": changes,
     }

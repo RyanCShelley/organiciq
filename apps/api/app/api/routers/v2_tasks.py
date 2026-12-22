@@ -138,6 +138,7 @@ def _out(task: EngineTask) -> dict:
         "moved_from": task.moved_from,
         "kind": task.kind,
         "rule_id": task.rule_id,
+        "growth_page": _growth_page(task),
         "search": task.search,
         "page": task.page_url,
         "title": task.title,
@@ -178,9 +179,23 @@ def _month(value: str) -> str:
     return value
 
 
+# Site Health uses separate codes for repairing links and suggesting new GEO links.
+# Use stable rule IDs, including older saved tasks, never title text or assignee.
+MAINTENANCE_RULES = {
+    "SH-slinks", "SH-sdns", "SH-sno-title", "SH-sno-meta",
+    "SH-serrors", "SH-sredirects", "SH-ssite_files", "SH-wssite_files",
+    "SH-sindexation", "SH-wgcrawler", "SH-gcrawler",
+}
+
+
+def _growth_page(task: EngineTask) -> str | None:
+    if task.rule_id in MAINTENANCE_RULES:
+        return None
+    return normalize_url(task.page_url) or task.page_url
+
+
 def _pages_used(rows) -> int:
-    """Growth actions are sold by the page: however many tasks a page has, it is one."""
-    return len({normalize_url(r.page_url) or r.page_url for r in rows if r.status in COUNTED})
+    return len({page for r in rows if r.status in COUNTED and (page := _growth_page(r))})
 
 
 def _find_task(
@@ -289,6 +304,7 @@ def list_tasks(
     )
     first_month = db.query(func.min(EngineTask.month)).filter(EngineTask.client_id == client.id).scalar()
     return {
+        "maintenance_rules": sorted(MAINTENANCE_RULES),
         "month": month,
         "first_month": first_month,
         "leftover": [_out(r) for r in leftover],

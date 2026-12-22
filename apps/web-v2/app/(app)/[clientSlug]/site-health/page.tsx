@@ -35,6 +35,7 @@ export default async function SiteHealthPage({
 
   const workMonth = currentMonth();
   const plan = result?.data ? await apiFetch<TaskPlan>(`/v2/engine/tasks?month=${workMonth}`, { clientId: client.id }).catch(() => null) : null;
+  if (result?.data && plan) result.data.maintenance_rules = plan.maintenance_rules;
   const tasks = plan ? [...plan.tasks, ...(plan.leftover ?? [])].filter(t => t.rule_id.startsWith("SH-")) : null;
   return (
     <>

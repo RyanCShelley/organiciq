@@ -28,7 +28,7 @@ import {
 import { Spinner } from "@/components/ui/Spinner";
 import {
   REJECTION_REASONS,
-  WORK_ROLES, WORK_PRIORITIES, type WorkRole, type WorkPriority,
+  growthPages, WORK_ROLES, WORK_PRIORITIES, type WorkRole, type WorkPriority,
   type Allowance,
   type EngineTask,
   type MonthWork,
@@ -683,7 +683,7 @@ function TaskRow({
             <button type="button" onClick={() => setOpen((o) => !o)} className="cursor-pointer text-left hover:underline">
               {task.title}
             </button>
-            {task.kind === "growth_action" ? (
+            {task.growth_page === null ? <Pill t="ok">Maintenance</Pill> : task.kind === "growth_action" ? (
               <Pill t="lime">growth action</Pill>
             ) : task.kind === "suggestion" ? (
               <Pill t="warn">confirmed by {task.confirmed_by.split("@")[0]}</Pill>
@@ -1058,7 +1058,7 @@ export function PastPlan({
   styleNotes?: string | null;
 }) {
   const [tasks, setTasks] = useState<EngineTask[]>(plan.tasks);
-  const used = new Set(tasks.filter((t) => t.status !== "dropped" && t.status !== "rejected").map((t) => t.page)).size;
+  const used = growthPages(tasks);
   const monthly = plan.allowance.monthly;
 
   function change(task: EngineTask) {

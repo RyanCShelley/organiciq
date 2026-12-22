@@ -325,3 +325,22 @@ def test_concurrent_site_health_approvals_and_sends_create_once(engine, db, clie
         assert sorted(f.result() for f in results) == [False, True]
     assert tw["calls"] == 1
     assert subtasks == HEALTH["steps"]
+
+
+def test_upkeep_never_spends_a_growth_slot_even_on_a_shared_page(client, db, client_a, admin_user):
+    headers = h(client_a, admin_user)
+    for i, rule in enumerate(("SH-slinks", "SH-sno-title", "SH-sno-meta", "SH-sdns", "SH-sredirects")):
+        result = client.post("/v2/engine/tasks", headers=headers, json={
+            **BODY, "page": f"https://shop.example/p{i}", "rule_id": rule,
+        }).json()
+        assert result["task"]["growth_page"] is None
+        assert result["allowance"]["used"] == 0
+    for rule in ("SH-glinks", "S-1"):
+        result = client.post("/v2/engine/tasks", headers=headers, json={
+            **BODY, "page": "https://shop.example/p0", "rule_id": rule,
+        }).json()
+        assert result["task"]["growth_page"]
+        assert result["allowance"]["used"] == 1
+    plan = client.get("/v2/engine/tasks?month=2026-10", headers=headers).json()
+    assert len(plan["tasks"]) == 7
+    assert plan["allowance"]["used"] == 1

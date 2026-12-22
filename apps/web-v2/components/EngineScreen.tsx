@@ -21,7 +21,7 @@ import { StyleNotesBanner } from "@/components/diagnose/StyleNotesBanner";
 import { Spinner } from "@/components/ui/Spinner";
 import type { Client } from "@/lib/api";
 import {
-  REJECTION_REASONS,
+  growthPages, REJECTION_REASONS,
   type Allowance,
   type Candidate,
   type Diagnosis,
@@ -265,10 +265,11 @@ export function EngineScreen({
 
   const norm = (text: string) => text.toLowerCase().split(/\s+/).filter(Boolean).join(" ");
   const live = tasks.filter((t) => t.status !== "dropped" && t.status !== "rejected");
+  const used = growthPages(tasks);
   const allowance: Allowance = {
     monthly: plan.allowance.monthly,
-    used: new Set(live.map((t) => t.page)).size,
-    over: plan.allowance.monthly != null && new Set(live.map((t) => t.page)).size > plan.allowance.monthly,
+    used,
+    over: plan.allowance.monthly != null && used > plan.allowance.monthly,
   };
 
   function upsertTask(task: EngineTask) {

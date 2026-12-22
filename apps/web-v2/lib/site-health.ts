@@ -13,6 +13,7 @@ export type ShPageIssue = {
 };
 
 export type ShPageEntry = {
+  planning_context?: { priority_page: boolean; conversion: boolean; reason: string; next_step: string | null };
   url: string;
   issue_count: number;
   seo_count: number;
@@ -39,6 +40,9 @@ export type ShSignal = { key: string; label: string; weight: number; score: numb
 export type ShChange = { key: string; label: string; new: string[]; fixed: string[]; new_count: number; fixed_count: number };
 
 export type ShData = {
+  planning_focus?: "visibility" | "traffic" | "leads" | null;
+  planning_month?: string;
+  maintenance_rules?: string[];
   month: string;
   locked: boolean;
   crawl_date: string;

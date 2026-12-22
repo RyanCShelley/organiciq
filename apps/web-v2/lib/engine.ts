@@ -341,7 +341,14 @@ export type WorkRole = typeof WORK_ROLES[number];
 export type WorkPriority = typeof WORK_PRIORITIES[number];
 export type WorkRouting = { owner_role?: WorkRole | null; priority?: WorkPriority | null };
 
+export function growthPages(tasks: EngineTask[]) {
+  return new Set(tasks.filter(t => t.status !== "dropped" && t.status !== "rejected" && t.growth_page !== null)
+    .map(t => t.growth_page ?? t.page)).size;
+}
+
 export type EngineTask = WorkRouting & {
+  /** API counting key. Null means routine maintenance. */
+  growth_page?: string | null;
   id: string;
   month: string;
   /** The month it was first planned for, when it was left unfinished and moved to a later one. */
@@ -387,6 +394,7 @@ export type WorkTool = { tool: string; label: string; path: string | null; param
 export type MonthWork = { month: string; actions: number; parts: number; done: number; open: number; seen_live: number; by_tool: WorkTool[] };
 
 export type TaskPlan = {
+  maintenance_rules?: string[];
   month: string;
   /** The earliest month this client has any approved work in. */
   first_month?: string | null;

@@ -21,7 +21,7 @@ import {
 
 import { confirmTaskAction } from "@/app/(app)/[clientSlug]/engine/actions";
 import { WORK_PRIORITIES, WORK_ROLES, type EngineTask, type WorkPriority, type WorkRole } from "@/lib/engine";
-import { defaults, draftFinding, existingTask, planFindings, type Finding } from "@/lib/site-health-plan";
+import { defaults, draftFinding, existingTask, planFindings, strategyCheck, type Finding } from "@/lib/site-health-plan";
 
 const shortPath = (url: string) => url.replace(/^https?:\/\/[^/]+/, "") || "/";
 const shortDay = (iso: string) =>
@@ -175,6 +175,7 @@ function PlanPicker({ plan, fixId, page, scope }: {
 
 function PlanApproval({ plan, finding }: { plan: PlanContext; finding: Finding }) {
   const initial = defaults(finding);
+  const review = strategyCheck(finding);
   const [role, setRole] = useState(initial.role);
   const [priority, setPriority] = useState(initial.priority);
   const [pending, start] = useTransition();
@@ -200,8 +201,9 @@ function PlanApproval({ plan, finding }: { plan: PlanContext; finding: Finding }
   );
   return (
     <>
-      <p className="mt-2 break-words">{draft.why}</p>
+      <p className="mt-2 whitespace-pre-line break-words">{draft.why}</p>
       {draft.steps.map(step => <p className="mt-1 break-words" key={step}>{step}</p>)}
+      {review && <p className="mt-3"><strong>Strategy review</strong> · {review}</p>}
       <div className="mt-3 flex flex-wrap items-end gap-3">
         <label className="flex flex-col gap-1">Responsible team
           <select className="rounded-lg border border-[#d3d7d9] bg-white p-2" disabled={pending} value={role} onChange={e => setRole(e.target.value as WorkRole)}>
