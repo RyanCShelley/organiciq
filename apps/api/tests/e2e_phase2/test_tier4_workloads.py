@@ -214,7 +214,8 @@ def test_t4_scenario_2_new_client_onboarding_zero_watchlist_brand_aliases_and_bi
     sh = client.get("/v2/site-health", headers=admin_headers(new_client)).json()["data"]
     assert any(i["source"] == "seo" and i["key"] == "site_files" for i in sh["site_wide"])
     by_page_urls = {p["url"] for p in sh["by_page"]}
-    assert {base + "/", base + "/missing-page", base + "/robots.txt"}.issubset(by_page_urls)
+    assert {base + "/", base + "/missing-page"}.issubset(by_page_urls)
+    assert base + "/robots.txt" not in by_page_urls  # GPTBot is a training permission.
 
     # Step 5: Log onboarding visibility check
     ann = client.post(

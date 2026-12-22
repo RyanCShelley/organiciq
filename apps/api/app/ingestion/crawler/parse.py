@@ -19,7 +19,7 @@ from urllib.parse import urldefrag, urljoin, urlsplit
 
 from lxml import html as lxml_html
 
-from app.core.urls import normalize_url
+from app.ingestion.crawler.identity import crawl_key
 
 #: Elements whose text is markup or chrome, never page content.
 #:
@@ -588,6 +588,16 @@ def _meta_date(doc) -> date | None:
     return None
 
 
+def search_robots_tag(value: str) -> str:
+    """Keep unscoped and Googlebot directives, ignoring rules for other bots."""
+    prefix = re.match(r"^([\w*-]+)\s*:", value.strip())
+    if not prefix or prefix.group(1).lower() in {
+        "googlebot", "*", "max-snippet", "max-video-preview", "max-image-preview", "unavailable_after",
+    }:
+        return value.strip()
+    return ""
+
+
 def parse_page(*, url: str, body: str, headers: dict[str, str] | None = None) -> ParsedPage:
     doc = lxml_html.fromstring(body)
 
@@ -628,13 +638,16 @@ def parse_page(*, url: str, body: str, headers: dict[str, str] | None = None) ->
 
     robots_values: list[str] = []
     robots_sources: list[dict[str, str]] = []
-    for node in doc.xpath('//meta[translate(@name,"ROBTS","robots")="robots"]'):
+    for node in doc.xpath("//meta[@name]"):
+        name = node.get("name").strip().lower()
+        if name not in ("robots", "googlebot"):
+            continue
         content = (node.get("content") or "").strip()
         if content:
             robots_values.append(content)
-            robots_sources.append({"source": "meta robots tag", "value": content})
+            robots_sources.append({"source": f"meta {name} tag", "value": content})
     # X-Robots-Tag carries the same directives and is just as binding.
-    header_robots = (headers or {}).get("x-robots-tag", "").strip()
+    header_robots = search_robots_tag((headers or {}).get("x-robots-tag", ""))
     if header_robots:
         robots_values.append(header_robots)
         robots_sources.append({"source": "X-Robots-Tag response header", "value": header_robots})
@@ -725,7 +738,7 @@ def parse_page(*, url: str, body: str, headers: dict[str, str] | None = None) ->
         description=description,
         h1=h1,
         word_count=word_count,
-        canonical_url=normalize_url(canonical_raw) if canonical_raw else None,
+        canonical_url=crawl_key(canonical_raw) if canonical_raw else None,
         canonical_raw=canonical_raw,
         robots=robots,
         meta_noindex=bool(robots and _NOINDEX.search(robots)),

@@ -310,6 +310,28 @@ def run_months(db: Session, client: Client) -> list[str]:
     return sorted(seen, reverse=True)
 
 
+def monthly_performance(db: Session, client: Client, month: str) -> dict[str, Any] | None:
+    """Site Health context only. Use the checker's prompt and reading filters."""
+    from app.llm_visibility.runner import brand_config
+
+    runs = month_runs(db, client, month)
+    if not runs:
+        return None
+    rows = headline(db.query(LlmResponse).filter(
+        LlmResponse.client_id == client.id, LlmResponse.run_id.in_([run.id for run in runs]),
+    ).all())
+    totals = summary(rows, None)
+    if not totals["responses"]:
+        return None
+    shares = pooled_share_of_voice(rows, brand_config(db, client).brand_name)
+    return {
+        "runs": len(runs), "responses": totals["responses"],
+        "visibility_rate": totals["visibility_rate"]["current"],
+        "mentions": totals["mentions"]["current"], "citations": totals["citations"]["current"],
+        "share_pct": next(row["share_pct"] for row in shares if row["is_self"]),
+    }
+
+
 def month_share_of_voice(db: Session, client: Client, brand: str, month: str) -> dict[str, Any]:
     """Share of voice over every run in a month, pooled: each brand's answers named over all the month's answers in a topic.
 

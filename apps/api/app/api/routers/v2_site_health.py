@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.client_scope import require_client
 from app.core.db import get_db
 from app.core.security import AuthUser, require_sma_staff
+from app.llm_visibility.report import monthly_performance
 from app.models.client import Client
 from app.services import page_check, site_health
 
@@ -32,6 +33,8 @@ def site_health_for_month(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="compare_to must look like 2026-10.")
     chosen = month or site_health.default_month(db, client)
     data = site_health.for_month(db, client, chosen, compare_to=compare_to) if chosen else None
+    if data is not None:
+        data["ai_performance"] = monthly_performance(db, client, chosen)
     return {
         "month": chosen,
         "months": site_health.months(db, client),

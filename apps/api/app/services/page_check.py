@@ -13,9 +13,8 @@ links from other pages) is reported from what the tool already holds, or named a
 from __future__ import annotations
 
 import asyncio
-import json
+from dataclasses import asdict
 from datetime import date, datetime, timezone
-from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
@@ -26,14 +25,15 @@ from sqlalchemy.orm import Session
 
 from app.core.urls import normalize_path_prefix, normalize_url, url_in_scope
 from app.ingestion.crawler import fetch as crawler
-from app.ingestion.crawler.fetch import AI_CRAWLERS, BOT_NAME, SITEMAP_CANDIDATES, USER_AGENT, CrawledPage, RobotsUnreachable
+from app.ingestion.crawler.fetch import BOT_NAME, SITEMAP_CANDIDATES, USER_AGENT, CrawledPage, RobotsUnreachable
+from app.ingestion.crawler.identity import crawl_key
 from app.ingestion.crawler.safe_http import PublicOnlyTransport
 from app.models.client import Client
 from app.models.crawl import CRAWL_SOURCE_FIRST_PARTY, FactCrawlInternalLink, FactCrawlPageSchema, FactCrawlPageSnapshot
 from app.models.gsc import FactGscPage
 from app.models.llm_visibility import LlmResponse
 from app.models.page_check import PageCheck
-from app.services import schema_audit, site_health
+from app.services import geo_readiness, schema_audit, site_health
 
 #: How long the page itself, and then the sitemap, may take before the check answers without them.
 PAGE_SECONDS = 20.0
@@ -79,21 +79,27 @@ def validate(client: Client, raw: str) -> str:
 # ── the read ──────────────────────────────────────────────────────────────────
 
 
-async def _test_links(client: httpx.AsyncClient, robots: Any, targets: list[str], own: str) -> dict[str, Any]:
+async def _test_links(client: httpx.AsyncClient, policies: crawler._RobotsCache, targets: list[str], own: str) -> dict[str, Any]:
     """Ask for each page this page links to, and note which are broken. Only the status is read, never the body.
 
     A link robots.txt closes to our reader, one the host refuses by name, and one that does not answer in time are left
     untested: none of those says the page behind it is broken.
     """
-    me = normalize_url(own)
-    found = list(dict.fromkeys(t.split("#", 1)[0] for t in targets if normalize_url(t) != me))
+    me = crawl_key(own)
+    by_key = {}
+    for target in targets:
+        key = crawl_key(target)
+        if key and key != me:
+            by_key.setdefault(key, target.split("#", 1)[0])
+    found = list(by_key.values())
     answers: dict[str, int] = {}
     gate = asyncio.Semaphore(LINK_WORKERS)
 
     async def one(target: str) -> None:
-        if robots is not None and not robots.can_fetch(BOT_NAME, target):
-            return
         async with gate:
+            robots = await policies.get(target)
+            if policies.unknown(target) or (robots is not None and not robots.can_fetch(BOT_NAME, target)):
+                return
             try:
                 async with client.stream("GET", target) as response:
                     answers[target] = response.status_code
@@ -125,16 +131,18 @@ async def _read(url: str, *, sitemap_url: str | None, path_prefix: str | None, t
             out["robots"] = "found" if robots is not None else "missing"
         except (RobotsUnreachable, asyncio.TimeoutError) as exc:
             out["robots"], out["robots_error"] = "unreadable", str(exc)[:200] or "it took too long to answer"
-        if out["robots"] != "unreadable":
-            out["ai_blocked"] = [agent for agent in AI_CRAWLERS if robots is not None and not robots.can_fetch(agent, url)]
+        policies = crawler._RobotsCache(client, root, robots, out["robots"] == "unreadable")
 
         try:
-            out["page"] = await asyncio.wait_for(crawler._fetch_page_once(client, url, robots, None), PAGE_SECONDS)
+            out["page"] = await asyncio.wait_for(crawler._fetch_page_once(client, url, robots, None, policies=policies), PAGE_SECONDS)
         except asyncio.TimeoutError:
             out["page_error"] = "The page took too long to answer."
         fetched: CrawledPage | None = out["page"]
         if fetched is not None and fetched.parsed is not None and 200 <= (fetched.status_code or 0) < 300:
-            out["links"] = await _test_links(client, robots, [urljoin(url, link.target) for link in fetched.parsed.internal_links if link.target], url)
+            policy = await policies.get(fetched.raw_url)
+            if not policies.unknown(fetched.raw_url):
+                out["ai_blocked"] = [bot for bot in crawler.SEARCH_BOTS if policy is not None and not policy.can_fetch(bot, fetched.raw_url)]
+            out["links"] = await _test_links(client, policies, [urljoin(url, link.target) for link in fetched.parsed.internal_links if link.target], url)
 
         locations = ([sitemap_url] if sitemap_url else []) + list(declared)
         failures: list[tuple[str, str]] = []
@@ -159,10 +167,10 @@ async def _read(url: str, *, sitemap_url: str | None, path_prefix: str | None, t
             out["sitemap"] = "none"
             if locations and failures:
                 out["sitemap_note"] = f"The sitemap declared at {failures[0][0]} {failures[0][1]}."
-        elif len(listed) >= SITEMAP_BUDGET and normalize_url(url) not in listed:
+        elif len(listed) >= SITEMAP_BUDGET and crawl_key(url) not in listed:
             out["sitemap_note"] = f"The sitemap lists more than {SITEMAP_BUDGET:,} pages and was not read to the end."
         else:
-            out["sitemap"] = "listed" if normalize_url(url) in listed else "not_listed"
+            out["sitemap"] = "listed" if crawl_key(url) in listed else "not_listed"
     return out
 
 
@@ -244,10 +252,10 @@ def _page_checks(db: Session, client: Client, url: str, read: dict[str, Any], cr
     else:
         checks.append(_check("seo", "indexation", "Open to search engines", "clean", "Nothing on the page or in robots.txt keeps it out of search.", value=True))
 
-    own = normalize_url(url)
+    own = crawl_key(url)
     if not parsed.canonical_url:
         checks.append(_check("seo", "canonical", "Canonical", "info", "The page has no canonical tag."))
-    elif normalize_url(parsed.canonical_url) == own:
+    elif crawl_key(parsed.canonical_raw or parsed.canonical_url) == own:
         checks.append(_check("seo", "canonical", "Canonical", "clean", "The canonical tag points at this page.", value=parsed.canonical_raw or parsed.canonical_url))
     else:
         checks.append(_check("seo", "canonical", "Canonical", "problem", f"The canonical tag points at another page: {parsed.canonical_raw or parsed.canonical_url}.",
@@ -298,17 +306,24 @@ def _page_checks(db: Session, client: Client, url: str, read: dict[str, Any], cr
 
     # GEO
     blocks = [{"syntax": b.syntax, "schema_type": b.schema_type, "raw": b.raw, "parse_error": b.parse_error} for b in parsed.schema_blocks]
-    json_ld = [b["raw"] for b in blocks if b["syntax"] == "json_ld" and not b["parse_error"] and b["raw"]]
-    micro = {b["schema_type"] for b in blocks if b["syntax"] != "json_ld" and b["schema_type"]}
-    broken = sum(1 for b in blocks if b["parse_error"])
-    audit = schema_audit.audit_page(own, title or None, json_ld, micro)
+    evidence = geo_readiness.Page(
+        own, title, description, [asdict(section) for section in parsed.sections],
+        any(link.in_content and crawl_key(link.target) != own for link in parsed.internal_links),
+    )
+    for block in parsed.schema_blocks:
+        evidence.add_markup(block)
+    broken = evidence.errors
+    audit = schema_audit.audit_page(own, title or None, evidence.blocks, evidence.micro)
+    read["geo_signals"] = geo_readiness.page_signals(evidence, read["ai_blocked"], audit)
     schema = {k: audit[k] for k in ("page_type", "present", "missing_required", "missing_recommended", "corrections", "score")}
     schema["unreadable_blocks"] = broken
-    if not (json_ld or micro):
-        detail = f"The page has {broken} structured data block{'s' if broken != 1 else ''} that cannot be read." if broken else "The page has no structured data."
+    if not audit["present"]:
+        detail = f"The page has {broken} structured data block{'s' if broken != 1 else ''} that cannot be read." if broken else "The page has no typed structured data."
         checks.append(_check("geo", "schema", "Structured data", "problem", detail, "Add JSON-LD markup for what the page is (Product, Article or Organization) so search and AI can read it."))
-    elif audit["missing_required"] or broken:
+    elif audit["missing_required"] or broken or audit["corrections"]:
         parts = ([f"missing for a {audit['page_type']} page: {', '.join(audit['missing_required'])}"] if audit["missing_required"] else []) + ([f"{broken} block{'s' if broken != 1 else ''} cannot be read"] if broken else [])
+        if audit["corrections"]:
+            parts.append(f"{len(audit['corrections'])} validation findings")
         checks.append(_check("geo", "schema", "Structured data", "problem", f"Has {', '.join(audit['present'])}; {'; '.join(parts)}.", "Open the page in Machine readability to see what to add or correct.", audit["present"]))
     else:
         checks.append(_check("geo", "schema", "Structured data", "clean", f"Has {', '.join(audit['present'])}.", value=audit["present"]))
@@ -318,18 +333,23 @@ def _page_checks(db: Session, client: Client, url: str, read: dict[str, Any], cr
     if "faqpage" in types:
         checks.append(_check("geo", "faq", "FAQ markup", "clean", "The page carries FAQPage markup."))
     elif questions:
-        checks.append(_check("geo", "faq", "FAQ markup", "problem", f"The page answers {len(questions)} question{'s' if len(questions) != 1 else ''} in its headings and has no FAQ markup.", "Mark the questions and answers up with FAQPage markup.", len(questions)))
+        checks.append(_check("geo", "faq", "FAQ markup", "info", "Question headings can be useful without FAQ markup.", value=len(questions)))
     else:
         checks.append(_check("geo", "faq", "FAQ markup", "info", "The page has no FAQ markup and no headings that read as questions."))
 
-    if read["ai_blocked"] is None:
-        checks.append(_check("geo", "crawler", "AI-crawler access", "unknown", "robots.txt could not be read, so which AI crawlers may fetch this page is not known."))
-    elif read["ai_blocked"]:
-        names = ", ".join(read["ai_blocked"])
-        checks.append(_check("geo", "crawler", "AI-crawler access", "problem", f"robots.txt keeps {names} away from this page, so {'that AI' if len(read['ai_blocked']) == 1 else 'those AIs'} cannot read it.",
-                             "Remove the robots.txt rules that block them, unless you chose to block them.", read["ai_blocked"]))
-    else:
-        checks.append(_check("geo", "crawler", "AI-crawler access", "clean", "robots.txt lets every AI crawler we check fetch this page." if read["robots"] == "found" else "There is no robots.txt, so no AI crawler is turned away."))
+    for sig in read["geo_signals"]:
+        if sig["key"] == "schema":
+            continue  # Detailed validation above.
+        key = "contextual_links" if sig["key"] == "links" else sig["key"]
+        items = sig["items"]
+        state = "unknown" if not sig["measured"] else "problem" if items else "clean"
+        detail = " ".join(i["problem"] for i in items) or sig["note"]
+        if key == "crawler" and not sig["measured"]:
+            detail = "Robots rules could not be read, so AI search access is unknown."
+        elif key == "trust" and not sig["measured"]:
+            state, detail = "info", "Authorship and source checks apply to articles and documentation."
+        checks.append(_check("geo", key, sig["label"], state, detail,
+                             " ".join(i["fix"] for i in items) or None, sig["detail"].get("blocked")))
 
     if parsed.content_updated_on:
         checks.append(_check("geo", "updated", "Last updated", "info", f"The page says it was last updated on {_day(parsed.content_updated_on)} (from its {parsed.content_updated_source}).", value=parsed.content_updated_on.isoformat()))
@@ -366,7 +386,7 @@ def _waiting(db: Session, client: Client, url: str) -> list[dict[str, Any]]:
     else:
         since = date.fromordinal(newest.toordinal() - GSC_DAYS)
         clicks, impressions = db.query(func.coalesce(func.sum(FactGscPage.clicks), 0), func.coalesce(func.sum(FactGscPage.impressions), 0)).filter(
-            FactGscPage.client_id == client.id, FactGscPage.normalized_url == url, FactGscPage.date > since).one()
+            FactGscPage.client_id == client.id, FactGscPage.normalized_url == normalize_url(url), FactGscPage.date > since).one()
         if impressions:
             out.append({"key": "search_console", "label": "Search Console", "has_data": True, "detail": f"Shown {int(impressions):,} times and clicked {int(clicks):,} times in Google in the {GSC_DAYS} days to {_day(newest)}."})
         else:
@@ -375,7 +395,7 @@ def _waiting(db: Session, client: Client, url: str) -> list[dict[str, Any]]:
     cited = answered = 0
     for (urls,) in db.query(LlmResponse.cited_urls).filter(LlmResponse.client_id == client.id, LlmResponse.cited_urls.isnot(None)):
         answered += 1
-        cited += any(normalize_url(u or "") == url for u in urls or [])
+        cited += any(crawl_key(u or "") == url for u in urls or [])
     if cited:
         out.append({"key": "ai_answers", "label": "AI answers", "has_data": True, "detail": f"{cited} AI answer{'s' if cited != 1 else ''} held in LLM visibility cite this page."})
     elif answered:
@@ -391,7 +411,7 @@ def _changes(snap: FactCrawlPageSnapshot, crawl_types: list[str], facts: dict[st
         ("Status", snap.status_code, facts.get("status_code")),
         ("Title", (snap.title or "").strip(), facts.get("title")),
         ("Meta description", (snap.description or "").strip(), facts.get("description")),
-        ("Canonical", normalize_url(snap.canonical_url or "") or None, normalize_url(facts.get("canonical_url") or "") or None),
+        ("Canonical", crawl_key(snap.canonical_url or "") or None, crawl_key(facts.get("canonical_url") or "") or None),
         ("Open to search engines", "yes" if snap.indexable else "no", "yes" if facts.get("indexable") else "no"),
         ("Word count", snap.word_count, facts.get("word_count")),
         ("Structured data", ", ".join(sorted(crawl_types)) or "none", ", ".join(sorted(facts.get("schema_types") or [])) or "none"),
@@ -400,11 +420,6 @@ def _changes(snap: FactCrawlPageSnapshot, crawl_types: list[str], facts: dict[st
 
 
 # ── the page scores ───────────────────────────────────────────────────────────
-
-#: What a page read cannot measure. These four GEO signals are scored from AI answers about the brand, for the whole site.
-GEO_SITE_WIDE = (("citation", "Citation"), ("depth", "Content depth"), ("graph", "Knowledge graph presence"), ("attribution", "Source attribution"))
-AI_CRAWLER_GROUPS = {"gptbot": ("gptbot", "oai-searchbot"), "ccbot": ("ccbot",), "google-extended": ("google-extended",), "chatgpt-user": ("chatgpt-user",), "anthropic": ("claudebot", "claude-web", "anthropic")}
-
 
 def _total(signals: list[dict[str, Any]]) -> dict[str, Any]:
     """One score from the signals that were measured, by the site audit's weights. A signal that was not measured takes no
@@ -416,13 +431,13 @@ def _total(signals: list[dict[str, Any]]) -> dict[str, Any]:
             "not_measured": [s["label"] for s in signals if s["score"] is None], "signals": signals}
 
 
-def _scores(read: dict[str, Any], checks: list[dict[str, Any]], facts: dict[str, Any], blocks: list[dict[str, Any]], crawl_date: date | None) -> dict[str, Any]:
+def _scores(read: dict[str, Any], checks: list[dict[str, Any]], facts: dict[str, Any], crawl_date: date | None) -> dict[str, Any]:
     """The page's SEO and GEO scores, on the site audit's own weights and grades, from what this read measured."""
     state = {c["key"]: c["state"] for c in checks}
     mark = {"clean": 100, "problem": 0}
-    seo_w, geo_w = site_health.SEO_WEIGHTS, site_health.GEO_WEIGHTS
+    seo_w = site_health.SEO_WEIGHTS
     title, description = bool(facts.get("title")), bool(facts.get("description"))
-    readable = [b for b in blocks if not b["parse_error"] and (b["raw"] or b["schema_type"])]
+    readable = facts["schema_types"]
     links = read.get("links")
     lost = (40 if read["robots"] != "found" else 0) + (30 if read["sitemap"] in ("none", "not_listed") else 0)
 
@@ -448,16 +463,7 @@ def _scores(read: dict[str, Any], checks: list[dict[str, Any]], facts: dict[str,
         signal("redirects", "No redirect chain", seo_w["redirects"], mark.get(state.get("redirects")), ""),
     ]
 
-    # The crawl keeps each block as text, and the site audit reads that text: give it the same.
-    rows = [SimpleNamespace(syntax=b["syntax"], schema_type=b["schema_type"], raw_text=b["raw"] if isinstance(b["raw"], str) else json.dumps(b["raw"] or "")) for b in readable]
-    faq = any(r.syntax == "json_ld" and "faqpage" in ((r.schema_type or "") + r.raw_text).lower() for r in rows)
-    blocked = None if read["ai_blocked"] is None else [g for g, names in AI_CRAWLER_GROUPS.items() if any(a.lower() in names for a in read["ai_blocked"])]
-    geo = [
-        signal("schema", "Structured data", geo_w["schema"], site_health._schema_signal(rows)[0], "JSON-LD 40, 10 more for each business type in it (to 80), microdata 20."),
-        signal("faq", "FAQ markup", geo_w["faq"], 100 if faq else 0, "The page carries FAQPage markup, or it does not."),
-        signal("entity", "Entity clarity", geo_w["entity"], 50 * title + 50 * description, "Half for a title and half for a meta description on this page."),
-        signal("crawler", "AI-crawler access", geo_w["crawler"], None if blocked is None else max(0, 100 - 20 * len(blocked)), "20 off for each of GPTBot, CCBot, Google-Extended, ChatGPT-User and Anthropic that robots.txt keeps from this page."),
-    ] + [signal(key, label, geo_w[key], None, "Scored from AI answers about the brand, for the whole site. A page read cannot measure it.") for key, label in GEO_SITE_WIDE]
+    geo = [signal(s["key"], s["label"], s["weight"], s["score"], s["note"]) for s in read["geo_signals"]]
     return {"seo": _total(seo), "geo": _total(geo), "why_not": None}
 
 
@@ -471,7 +477,7 @@ def _no_scores(why: str) -> dict[str, Any]:
 def run(db: Session, client: Client, raw_url: str, who: str, *, transport: httpx.AsyncBaseTransport | None = None, now: datetime | None = None) -> dict[str, Any]:
     """Read the page now and keep the result. Raises NotThisSite for an address that is not this client's."""
     url = validate(client, raw_url)
-    own = normalize_url(url)
+    own = crawl_key(url)
     sitemap_url, path_prefix = (client.sitemap_url or "").strip() or None, (client.path_prefix or "").strip() or None
     db.commit()  # the read takes seconds: do not hold a transaction open across it
     read = asyncio.run(_read(url, sitemap_url=sitemap_url, path_prefix=path_prefix, transport=transport))
@@ -492,7 +498,7 @@ def run(db: Session, client: Client, raw_url: str, who: str, *, transport: httpx
     if reason is not None:
         scores = _no_scores("The page was not read, so it has no score.")
     elif "title" in facts and 200 <= status < 300:
-        scores = _scores(read, checks, facts, blocks, crawl_date)
+        scores = _scores(read, checks, facts, crawl_date)
     elif 300 <= status < 400:
         scores = _no_scores("This address redirects, so there is no page of its own to score.")
     elif status >= 400:
@@ -530,7 +536,7 @@ def run(db: Session, client: Client, raw_url: str, who: str, *, transport: httpx
 
 def stored(db: Session, client: Client, raw_url: str) -> dict[str, Any] | None:
     """The latest check kept for a page, or None."""
-    own = normalize_url(raw_url) or raw_url
+    own = crawl_key(raw_url) or raw_url
     row = db.query(PageCheck).filter(PageCheck.client_id == client.id, PageCheck.normalized_url == own).one_or_none()
     return row.payload if row is not None else None
 
