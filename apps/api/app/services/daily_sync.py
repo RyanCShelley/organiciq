@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.settings import get_settings
+from app.ingestion.staging_cleanup import purge_finished_staging
 from app.models.client import WORKED_STATUSES, Client, ClientStatus
 from app.models.integration import Integration, IntegrationProvider
 from app.models.job import DataWatermark, SyncJob
@@ -568,6 +569,11 @@ def maybe_run_daily_sync(db: Session) -> bool:
     checkpoint.last_run_date = today
     checkpoint.updated_at = now
     db.commit()
+    try:
+        purge_finished_staging(db)
+    except Exception:  # noqa: BLE001 — leftovers cost storage; they must not cost the day's sync
+        db.rollback()
+        logger.exception("Staging sweep failed")
     window_start, window_end = _lookback_window(settings.daily_sync_lookback_days)
     logger.info(
         "Daily sync enqueued clients=%s enqueued=%s skipped=%s errors=%s window=%s→%s",

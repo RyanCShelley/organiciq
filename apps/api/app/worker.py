@@ -1,3 +1,5 @@
+import ctypes
+import gc
 import importlib
 import logging
 import threading
@@ -98,9 +100,21 @@ def run_once(lane: str = "main") -> bool:
             if job is not None:
                 jobs.mark_job_failed(db, job, f"Unhandled worker error: {type(exc).__name__}: {str(exc)[:300]}")
         _after_job(db, job_id)
+        db.close()
+        release_memory()
         return True
     finally:
         db.close()
+
+
+def release_memory() -> None:
+    """Give a finished job's memory back. The C allocator keeps freed memory for reuse, so after one large pull the worker
+    held its peak until the next deploy, and Railway bills memory held, not memory in use."""
+    gc.collect()
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):  # not glibc (a Mac, Alpine): nothing to trim
+        pass
 
 
 def _after_job(db, job_id) -> None:

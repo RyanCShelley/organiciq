@@ -190,7 +190,7 @@ def fetch_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
         raw_date = _dim(row, 0)
         if not raw_date:
             continue
-        traffic_staged.append({**base, "raw": row, "date": _parse_ga4_date(raw_date), "landing_page": _dim(row, 1),
+        traffic_staged.append({**base, "raw": {}, "date": _parse_ga4_date(raw_date), "landing_page": _dim(row, 1),
             "session_source": _dim(row, 2), "session_medium": _dim(row, 3), "session_default_channel_group": _dim(row, 4),
             "sessions": _metric(row, 0), "active_users": _metric(row, 1), "views": _metric(row, 2), "engaged_sessions": _metric(row, 3),
             "engagement_seconds": _metric(row, 4)})
@@ -200,19 +200,19 @@ def fetch_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
         event_name = _dim(row, 4)
         if not raw_date or not event_name:
             continue
-        event_staged.append({**base, "raw": row, "date": _parse_ga4_date(raw_date), "landing_page": _dim(row, 1),
+        event_staged.append({**base, "raw": {}, "date": _parse_ga4_date(raw_date), "landing_page": _dim(row, 1),
             "session_source": _dim(row, 2), "session_medium": _dim(row, 3),
             "event_name": event_name, "session_default_channel_group": _dim(row, 5), "event_count": int(_metric(row, 0))})
     _bulk_stage(db, StagingGa4Traffic, traffic_staged)
     _bulk_stage(db, StagingGa4Event, event_staged)
-    _bulk_stage(db, StagingGa4Traffic, [{**base, "raw": row, "date": _parse_ga4_date(_dim(row, 0)), "landing_page": _dim(row, 1),
+    _bulk_stage(db, StagingGa4Traffic, [{**base, "raw": {}, "date": _parse_ga4_date(_dim(row, 0)), "landing_page": _dim(row, 1),
         "session_source": _dim(row, 2), "session_medium": _dim(row, 3), "session_default_channel_group": _dim(row, 4),
         "report_basis": LEAD_SESSIONS_BASIS, "sessions": _metric(row, 0)} for row in lead_rows if _dim(row, 0)])
-    _bulk_stage(db, StagingGa4Traffic, [{**base, "raw": row, "date": _parse_ga4_date(_dim(row, 0)), "landing_page": _dim(row, 1),
+    _bulk_stage(db, StagingGa4Traffic, [{**base, "raw": {}, "date": _parse_ga4_date(_dim(row, 0)), "landing_page": _dim(row, 1),
         "session_source": _dim(row, 2), "session_medium": _dim(row, 3), "session_default_channel_group": _dim(row, 4),
         "report_basis": "native", "sessions": _metric(row, 0), "active_users": _metric(row, 1), "views": _metric(row, 2),
         "engaged_sessions": _metric(row, 3)} for row in native_traffic])
-    _bulk_stage(db, StagingGa4Event, [{**base, "raw": row, "date": _parse_ga4_date(_dim(row, 0)), "landing_page": _dim(row, 1),
+    _bulk_stage(db, StagingGa4Event, [{**base, "raw": {}, "date": _parse_ga4_date(_dim(row, 0)), "landing_page": _dim(row, 1),
         "session_source": _dim(row, 2), "session_medium": _dim(row, 3), "event_name": _dim(row, 4),
         "session_default_channel_group": _dim(row, 5), "report_basis": "native", "event_count": int(_metric(row, 0))}
         for row in native_events])

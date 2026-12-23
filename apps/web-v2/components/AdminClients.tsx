@@ -112,7 +112,7 @@ function LeanSwitch({ client }: { client: AdminClient }) {
       <span>
         <strong>Lean Search Console pull</strong>
         {on
-          ? ": daily searches for 120 days, monthly before, no country or device."
+          ? ": daily searches for 190 days, monthly before, no country or device."
           : ": full (every day, country and device)."}
         {pending ? " Switching…" : " Switching pulls Search Console again, and replaces the old rows when it lands."}
       </span>
