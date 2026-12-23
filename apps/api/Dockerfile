@@ -30,6 +30,8 @@ USER app
 
 ENV PYTHONPATH=/app
 ENV PYTHONUNBUFFERED=1
+# One memory pool per thread is the default, and each keeps what it frees. The worker runs nine threads.
+ENV MALLOC_ARENA_MAX=2
 ENV PORT=8000
 ENV SERVICE_ROLE=api
 

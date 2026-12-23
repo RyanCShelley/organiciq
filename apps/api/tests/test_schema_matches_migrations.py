@@ -112,3 +112,14 @@ def test_no_column_was_left_behind(migrated_url: str):
     finally:
         engine.dispose()
     assert not orphans, f"Schema has columns no model describes: {sorted(orphans)}"
+
+
+def test_every_staging_table_is_unlogged(migrated_url: str):
+    """A new staging table made the ordinary way would send every pulled row to the paid recovery archive again."""
+    engine = create_engine(migrated_url)
+    try:
+        with engine.connect() as conn:
+            logged = conn.execute(text("SELECT relname FROM pg_class WHERE relkind = 'r' AND relname LIKE 'staging\\_%' AND relpersistence <> 'u'")).scalars().all()
+    finally:
+        engine.dispose()
+    assert logged == []

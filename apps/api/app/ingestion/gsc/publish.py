@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import and_, func, or_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -194,6 +195,19 @@ def _replace_scope(db, model, job, payloads):
     query.delete(synchronize_session=False)
 
 
+def _drop_other_grain(db: Session, model, staging, job: SyncJob, payload: dict[str, Any]) -> None:
+    """Remove rows the other kind of pull left in this window. A lean row (no country or device) and the full rows it
+    sums have different keys, so an upsert would keep both and every total would count those days twice. That happens on
+    the newest days after a client is switched, which the switch's own pull does not reach. Stops at the newest day this
+    pull returned, so a day Google has not sent yet keeps the rows it has."""
+    newest = db.query(func.max(staging.date)).filter(staging.job_id == job.id).scalar()
+    lean = not payload["country"] and not payload["device"]
+    other = or_(model.country != "", model.device != "") if lean else and_(model.country == "", model.device == "")
+    db.query(model).filter(
+        model.client_id == job.client_id, model.date >= job.start_date, model.date <= newest, other
+    ).delete(synchronize_session=False)
+
+
 def _write_daily(db: Session, payloads: list[dict[str, Any]], job: SyncJob | None = None) -> int:
     if not payloads:
         return 0
@@ -212,6 +226,7 @@ def _write_daily(db: Session, payloads: list[dict[str, Any]], job: SyncJob | Non
                 "ctr": stmt.excluded.ctr,
                 "average_position": stmt.excluded.average_position,
             },
+            where=_changed(FactGscDaily, stmt, GSC_METRICS),
         )
         db.execute(stmt)
     db.commit()
@@ -331,12 +346,49 @@ class _UrlCache:
         return not self.primary_site_url or not site or site == self.primary_site_url
 
 
+#: What a re-pull can change on a row that is already there.
+GSC_METRICS = ("impressions", "clicks", "ctr", "average_position")
+
+
+def _changed(model, stmt, columns: tuple[str, ...]):
+    """Only write a row whose numbers moved. Each daily pull asks again for days it already has, and rewriting an identical
+    row still costs a new copy of it, its index entries and its backup traffic."""
+    return or_(*(getattr(model, c).is_distinct_from(getattr(stmt.excluded, c)) for c in columns))
+
+
 def _upsert(db: Session, model, constraint: str, columns: tuple[str, ...], payloads: list[dict[str, Any]]) -> None:
     """One statement, many parameter sets: compiled once. Passing each batch to .values() recompiled it every time."""
     stmt = insert(model)
-    stmt = stmt.on_conflict_do_update(constraint=constraint, set_={c: getattr(stmt.excluded, c) for c in columns})
+    stmt = stmt.on_conflict_do_update(constraint=constraint, set_={c: getattr(stmt.excluded, c) for c in columns},
+                                       where=_changed(model, stmt, columns))
     for batch in _chunked(payloads, INSERT_BATCH_SIZE):
         db.execute(stmt, batch)
+
+
+def _save_by_day(
+    db: Session, job: SyncJob, model, staging, constraint: str, grain_key: Callable[[dict[str, Any]], tuple], payloads: Iterator[dict[str, Any]]
+) -> int:
+    """Save rows that arrive in date order one date at a time, in one transaction. The date is part of every row's key,
+    so rows that have to be merged always share one, and a pull of a million rows never sits in memory whole."""
+    written = 0
+
+    def save(rows: list[dict[str, Any]]) -> int:
+        if not written:  # only once there is something to put in their place
+            _replace_scope(db, model, job, rows)
+            _drop_other_grain(db, model, staging, job, rows[0])
+        rows = _dedupe_payloads(rows, grain_key)
+        _upsert(db, model, constraint, ("raw_url", *GSC_METRICS), rows)
+        return len(rows)
+
+    day_rows: list[dict[str, Any]] = []
+    for payload in payloads:
+        if day_rows and payload["date"] != day_rows[0]["date"]:
+            written += save(day_rows)
+            day_rows = []
+        day_rows.append(payload)
+    if day_rows:
+        written += save(day_rows)
+    return written
 
 
 def _oversize(*parts: str) -> bool:
@@ -355,30 +407,30 @@ def publish_gsc_pages(db: Session, job: SyncJob) -> int:
         client_domain=_client_domain(db, job.client_id),
         scope=_client_scope(db, job.client_id),
     )
-    payloads: list[dict[str, Any]] = []
-    seen_any = False
     skipped = 0
-    # Only the columns used, streamed, not the raw JSON copy of every row loaded as an object.
-    for row in (
-        db.query(
-            StagingGscPage.date, StagingGscPage.page, StagingGscPage.country, StagingGscPage.device, StagingGscPage.gsc_site_url,
-            StagingGscPage.impressions, StagingGscPage.clicks, StagingGscPage.ctr, StagingGscPage.average_position,
-        )
-        .filter(StagingGscPage.job_id == job.id, StagingGscPage.client_id == job.client_id)
-        .yield_per(STREAM_BATCH_SIZE)
-    ):
-        seen_any = True
-        if row.date is None or not row.page:
-            continue
-        site = (row.gsc_site_url or "").strip()
-        normalized_url = urls.normalized(row.page, site)
-        if not normalized_url:
-            continue
-        if _oversize(row.page, normalized_url, site, row.country, row.device):
-            skipped += 1
-            continue
-        payloads.append(
-            {
+
+    def payloads() -> Iterator[dict[str, Any]]:
+        nonlocal skipped
+        # Only the columns used, streamed.
+        for row in (
+            db.query(
+                StagingGscPage.date, StagingGscPage.page, StagingGscPage.country, StagingGscPage.device, StagingGscPage.gsc_site_url,
+                StagingGscPage.impressions, StagingGscPage.clicks, StagingGscPage.ctr, StagingGscPage.average_position,
+            )
+            .filter(StagingGscPage.job_id == job.id, StagingGscPage.client_id == job.client_id)
+            .order_by(StagingGscPage.date)
+            .yield_per(STREAM_BATCH_SIZE)
+        ):
+            if row.date is None or not row.page:
+                continue
+            site = (row.gsc_site_url or "").strip()
+            normalized_url = urls.normalized(row.page, site)
+            if not normalized_url:
+                continue
+            if _oversize(row.page, normalized_url, site, row.country, row.device):
+                skipped += 1
+                continue
+            yield {
                 "client_id": job.client_id,
                 "date": row.date,
                 "raw_url": row.page,
@@ -392,16 +444,11 @@ def publish_gsc_pages(db: Session, job: SyncJob) -> int:
                 "is_primary": urls.is_primary(site),
                 "gsc_site_url": site,
             }
-        )
-    _note_skipped(job, skipped)
-    if not seen_any or not payloads:
-        return 0
 
-    payloads = _dedupe_payloads(payloads, _page_grain_key)
-    _replace_scope(db, FactGscPage, job, payloads)
-    _upsert(db, FactGscPage, "uq_facts_gsc_pages_grain", ("raw_url", "impressions", "clicks", "ctr", "average_position"), payloads)
+    written = _save_by_day(db, job, FactGscPage, StagingGscPage, "uq_facts_gsc_pages_grain", _page_grain_key, payloads())
+    _note_skipped(job, skipped)
     db.commit()
-    return len(payloads)
+    return written
 
 
 def publish_gsc_queries(db: Session, job: SyncJob) -> int:
@@ -410,29 +457,31 @@ def publish_gsc_queries(db: Session, job: SyncJob) -> int:
         client_domain=_client_domain(db, job.client_id),
         scope=_client_scope(db, job.client_id),
     )
-    payloads: list[dict[str, Any]] = []
     skipped = 0
-    for row in (
-        db.query(
-            StagingGscQueryPage.date, StagingGscQueryPage.query, StagingGscQueryPage.page, StagingGscQueryPage.country,
-            StagingGscQueryPage.device, StagingGscQueryPage.gsc_site_url, StagingGscQueryPage.impressions,
-            StagingGscQueryPage.clicks, StagingGscQueryPage.ctr, StagingGscQueryPage.average_position,
-        )
-        .filter(StagingGscQueryPage.job_id == job.id, StagingGscQueryPage.client_id == job.client_id)
-        .yield_per(STREAM_BATCH_SIZE)
-    ):
-        query = (row.query or "").strip()
-        if row.date is None or not query or not row.page:
-            continue
-        site = (row.gsc_site_url or "").strip()
-        normalized_url = urls.normalized(row.page, site)
-        if not normalized_url:
-            continue
-        if _oversize(query, row.page, normalized_url, site, row.country, row.device):
-            skipped += 1
-            continue
-        payloads.append(
-            {
+
+    def payloads() -> Iterator[dict[str, Any]]:
+        nonlocal skipped
+        for row in (
+            db.query(
+                StagingGscQueryPage.date, StagingGscQueryPage.query, StagingGscQueryPage.page, StagingGscQueryPage.country,
+                StagingGscQueryPage.device, StagingGscQueryPage.gsc_site_url, StagingGscQueryPage.impressions,
+                StagingGscQueryPage.clicks, StagingGscQueryPage.ctr, StagingGscQueryPage.average_position,
+            )
+            .filter(StagingGscQueryPage.job_id == job.id, StagingGscQueryPage.client_id == job.client_id)
+            .order_by(StagingGscQueryPage.date)
+            .yield_per(STREAM_BATCH_SIZE)
+        ):
+            query = (row.query or "").strip()
+            if row.date is None or not query or not row.page:
+                continue
+            site = (row.gsc_site_url or "").strip()
+            normalized_url = urls.normalized(row.page, site)
+            if not normalized_url:
+                continue
+            if _oversize(query, row.page, normalized_url, site, row.country, row.device):
+                skipped += 1
+                continue
+            yield {
                 "client_id": job.client_id,
                 "date": row.date,
                 "query": query,
@@ -447,15 +496,8 @@ def publish_gsc_queries(db: Session, job: SyncJob) -> int:
                 "is_primary": urls.is_primary(site),
                 "gsc_site_url": site,
             }
-        )
+
+    written = _save_by_day(db, job, FactGscQueryPage, StagingGscQueryPage, "uq_facts_gsc_query_pages_grain", _query_grain_key, payloads())
     _note_skipped(job, skipped)
-    if not payloads:
-        return 0
-
-    payloads = _dedupe_payloads(payloads, _query_grain_key)
-    _replace_scope(db, FactGscQueryPage, job, payloads)
-    _upsert(db, FactGscQueryPage, "uq_facts_gsc_query_pages_grain", ("raw_url", "impressions", "clicks", "ctr", "average_position"), payloads)
     db.commit()
-    return len(payloads)
-
-
+    return written

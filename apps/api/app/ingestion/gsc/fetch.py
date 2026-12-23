@@ -61,9 +61,11 @@ def gsc_site_urls_for_integration(integration: Integration) -> list[str]:
 
 
 STAGING_CHUNK = 5000
-#: Lean pulls keep day-by-day detail for this many recent days and one row per month before that. The engine, the results
-#: loop and the keyword work look at 28 or 90 days, or whole calendar months, so older days are never read one by one.
-LEAN_DAILY_DAYS = 120
+#: Staged rows leave `raw` empty: every value that is read has its own column, and a second copy as JSON only doubled the write.
+#: Lean pulls keep day-by-day detail for this many recent days and one row per month before that. The longest reads that
+#: need single days are Search Visibility's 26-week chart (182 days) and 90 days against the 90 before; everything older is
+#: read as whole calendar months.
+LEAN_DAILY_DAYS = 190
 
 
 def _is_lean(db: Session, job: SyncJob) -> bool:
@@ -142,7 +144,7 @@ def fetch_gsc_pages(db: Session, job: SyncJob) -> int:
                 yield {
                     "job_id": job.id,
                     "client_id": job.client_id,
-                    "raw": row,
+                    "raw": {},
                     "date": date.fromisoformat(str(keys[0])),
                     "page": str(keys[1]),
                     "country": "" if lean else str(keys[2] or ""),
@@ -183,7 +185,7 @@ def fetch_gsc_daily(db: Session, job: SyncJob) -> int:
                 yield {
                     "job_id": job.id,
                     "client_id": job.client_id,
-                    "raw": row,
+                    "raw": {},
                     "date": date.fromisoformat(str(keys[0])),
                     "gsc_site_url": site_url,
                     "impressions": _metric(row, "impressions"),
@@ -239,7 +241,7 @@ def fetch_gsc_queries(db: Session, job: SyncJob) -> int:
                     yield {
                         "job_id": job.id,
                         "client_id": job.client_id,
-                        "raw": row,
+                        "raw": {},
                         "date": date.fromisoformat(str(keys[0])) if dated else window_start,
                         "query": query,
                         "page": str(keys[2 + offset]),

@@ -247,15 +247,15 @@ def test_a_job_checks_for_a_stop_request_and_raises_when_there_is_one(db, client
 
 # ---- the lean Search Console pull ------------------------------------------------------------------------
 
-def test_lean_windows_are_daily_for_120_days_and_monthly_before():
+def test_lean_windows_are_daily_for_190_days_and_monthly_before():
     from app.ingestion.gsc.fetch import lean_windows
 
     daily, months = lean_windows(date(2025, 10, 3), date(2026, 10, 30))
-    assert daily == (date(2026, 7, 3), date(2026, 10, 30))  # the last 120 days
+    assert daily == (date(2026, 4, 24), date(2026, 10, 30))  # the last 190 days
     assert months[0] == (date(2025, 10, 3), date(2025, 10, 31))  # the first month may start mid-month
     assert months[1] == (date(2025, 11, 1), date(2025, 11, 30))
-    assert months[-1] == (date(2026, 7, 1), date(2026, 7, 2))  # the last stops where the daily stretch begins
-    assert len(months) == 10
+    assert months[-1] == (date(2026, 4, 1), date(2026, 4, 23))  # the last stops where the daily stretch begins
+    assert len(months) == 7
     spans = [w for w in months] + [daily]
     assert all(a_end < b_start for (_, a_end), (b_start, _) in zip(spans, spans[1:]))  # no day twice, none missing
     assert all((b_start - a_end).days == 1 for (_, a_end), (b_start, _) in zip(spans, spans[1:]))
@@ -392,3 +392,129 @@ def test_one_search_too_long_to_index_is_skipped_and_counted_and_does_not_fail_t
     job.params_json = {}
     assert publish_gsc_pages(db, job) == 1 and job.params_json["skipped_oversize_rows"] == 1
     assert db.query(FactGscPage).filter(FactGscPage.client_id == client_a.id).count() == 1
+
+
+def _search_job(db, client_a, source, start, end, params=None):
+    from uuid import uuid4
+
+    job = SyncJob(id=uuid4(), client_id=client_a.id, source=source, start_date=start, end_date=end, status=SyncJobStatus.NORMALIZING, params_json=params or {})
+    db.add(job)
+    db.commit()
+    return job
+
+
+def test_the_first_daily_pull_after_a_switch_does_not_count_the_newest_days_twice(db, client_a):
+    """The switch's own pull stops three days back. The days after it still hold full rows, and the next daily pull brings
+    lean ones, under a different key: both were kept, and every total for those days doubled."""
+    from app.ingestion.gsc.publish import publish_gsc_pages, publish_gsc_queries
+    from app.models.gsc import FactGscPage, FactGscQueryPage, StagingGscPage, StagingGscQueryPage
+
+    site = "sc-domain:example.com"
+    fact = dict(client_id=client_a.id, raw_url="https://example.com/spf", normalized_url="https://example.com/spf", gsc_site_url=site, impressions=5, clicks=1, ctr=0.2, average_position=4)
+    for day in (date(2026, 10, 27), date(2026, 10, 28), date(2026, 10, 29)):
+        for device in ("DESKTOP", "MOBILE"):
+            db.add(FactGscQueryPage(date=day, query="natural sunscreen", country="usa", device=device, **fact))
+            db.add(FactGscPage(date=day, country="usa", device=device, **fact))
+    db.commit()
+    for source, staging, model, publish, extra in (
+        ("gsc_queries", StagingGscQueryPage, FactGscQueryPage, publish_gsc_queries, {"query": "natural sunscreen"}),
+        ("gsc_pages", StagingGscPage, FactGscPage, publish_gsc_pages, {}),
+    ):
+        job = _search_job(db, client_a, source, date(2026, 10, 27), date(2026, 10, 29))
+        for day in (date(2026, 10, 27), date(2026, 10, 28)):  # the 29th is not in Google's answer yet
+            db.add(staging(job_id=job.id, client_id=client_a.id, raw={}, date=day, page="https://example.com/spf", country="", device="", gsc_site_url=site,
+                           impressions=10, clicks=2, ctr=0.2, average_position=4, **extra))
+        db.commit()
+        assert publish(db, job) == 2
+        by_day: dict = {}
+        for r in db.query(model).filter(model.client_id == client_a.id):
+            by_day[r.date.day] = by_day.get(r.date.day, 0) + int(r.impressions)
+        assert by_day == {27: 10, 28: 10, 29: 10}  # counted once each, and the 29th keeps what it had
+
+
+def test_a_re_pull_rewrites_only_the_rows_whose_numbers_moved(db, client_a):
+    from sqlalchemy import text
+
+    from app.ingestion.gsc.publish import publish_gsc_queries
+    from app.models.gsc import StagingGscQueryPage
+
+    def pull(clicks_for_second):
+        job = _search_job(db, client_a, "gsc_queries", date(2026, 10, 27), date(2026, 10, 28))
+        for query, clicks in (("one", 1), ("two", clicks_for_second)):
+            db.add(StagingGscQueryPage(job_id=job.id, client_id=client_a.id, raw={}, date=date(2026, 10, 27), query=query, page="https://example.com/spf", country="", device="",
+                                       gsc_site_url="sc-domain:example.com", impressions=10, clicks=clicks, ctr=0.1, average_position=4))
+        db.commit()
+        assert publish_gsc_queries(db, job) == 2
+        job.status = SyncJobStatus.SUCCESSFUL
+        db.commit()
+        # xmin is the transaction that last wrote the row.
+        return {q: (xmin, int(c)) for q, xmin, c in db.execute(text("select query, xmin::text, clicks from facts_gsc_query_pages"))}
+
+    first, second = pull(1), pull(3)
+    assert second["one"] == first["one"]
+    assert second["two"][0] != first["two"][0] and second["two"][1] == 3
+
+
+def test_pages_that_are_one_address_are_merged_and_a_failed_save_keeps_the_old_rows(db, client_a, monkeypatch):
+    import pytest
+
+    from app.ingestion.gsc import publish
+    from app.models.gsc import FactGscQueryPage, StagingGscQueryPage
+
+    def stage(job, day, page):
+        db.add(StagingGscQueryPage(job_id=job.id, client_id=client_a.id, raw={}, date=day, query="spf", page=page, country="", device="", gsc_site_url="sc-domain:example.com",
+                                   impressions=10, clicks=1, ctr=0.1, average_position=4))
+
+    job = _search_job(db, client_a, "gsc_queries", date(2026, 10, 1), date(2026, 10, 28))
+    for day in (2, 1):  # staged out of order
+        stage(job, date(2026, 10, day), "https://example.com/spf")
+        stage(job, date(2026, 10, day), "https://example.com/spf#top")
+    db.commit()
+    assert publish.publish_gsc_queries(db, job) == 2
+    rows = lambda: sorted((r.date.day, int(r.impressions)) for r in db.query(FactGscQueryPage).filter(FactGscQueryPage.client_id == client_a.id))  # noqa: E731
+    assert rows() == [(1, 20), (2, 20)]
+
+    # The replacement is one transaction: failing on the second day leaves both old days, not half of each.
+    job.status = SyncJobStatus.SUCCESSFUL
+    db.commit()
+    again = _search_job(db, client_a, "gsc_queries", date(2026, 10, 1), date(2026, 10, 28), {"replace_gsc_window": True})
+    for day in (1, 2):
+        stage(again, date(2026, 10, day), "https://example.com/other")
+    db.commit()
+    real, calls = publish._upsert, []
+
+    def breaks_on_the_second_day(*args):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("connection lost")
+        real(*args)
+
+    monkeypatch.setattr(publish, "_upsert", breaks_on_the_second_day)
+    with pytest.raises(RuntimeError):
+        publish.publish_gsc_queries(db, again)
+    db.rollback()
+    assert rows() == [(1, 20), (2, 20)]
+
+
+def test_the_sweep_clears_rows_of_jobs_that_ended_a_day_ago_and_no_others(db, client_a):
+    from datetime import datetime, timedelta, timezone
+
+    from app.ingestion.staging_cleanup import purge_finished_staging
+    from app.models.gsc import StagingGscQueryPage
+
+    now = datetime.now(timezone.utc)
+    kept = set()
+    for source, status, ended, keep in (
+        ("gsc_queries", SyncJobStatus.FAILED, now - timedelta(days=2), False),
+        ("gsc_queries", SyncJobStatus.SUCCESSFUL, now - timedelta(days=2), False),
+        ("gsc_queries", SyncJobStatus.FAILED, now - timedelta(hours=1), True),  # just cancelled: the worker may still be saving
+        ("gsc_queries", SyncJobStatus.NORMALIZING, None, True),
+    ):
+        job = _search_job(db, client_a, source, date(2026, 10, 27), date(2026, 10, 28))
+        job.status, job.completed_at = status, ended
+        db.add(StagingGscQueryPage(job_id=job.id, client_id=client_a.id, raw={}, date=date(2026, 10, 27), query="spf", page="https://example.com/spf"))
+        db.commit()
+        if keep:
+            kept.add(job.id)
+    assert purge_finished_staging(db) == 2
+    assert {r.job_id for r in db.query(StagingGscQueryPage)} == kept

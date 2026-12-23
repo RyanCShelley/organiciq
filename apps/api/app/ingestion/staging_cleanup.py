@@ -12,6 +12,7 @@ x device and every row also carries the full JSON response in `raw`.
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -19,6 +20,7 @@ from sqlalchemy.orm import Session
 from app.models.crawl import StagingSerAuditIssue, StagingSerAuditPage
 from app.models.ga4 import StagingGa4Event, StagingGa4Traffic
 from app.models.gsc import StagingGscDaily, StagingGscPage, StagingGscQueryPage
+from app.models.job import SyncJob, SyncJobStatus
 from app.models.seranking import (
     StagingSerAiCheck,
     StagingSerAiPresence,
@@ -99,4 +101,28 @@ def purge_staging_for_job(db: Session, *, job_id: UUID, source: str) -> int:
         db.rollback()
         logger.exception("Staging purge failed for job=%s source=%s", job_id, source)
         return 0
+    return removed
+
+
+#: How long a finished job's staging rows are left alone. A cancelled job is marked failed while the worker may still be
+#: saving from its rows; a day is far past any job's time limit.
+SWEEP_AFTER = timedelta(days=1)
+
+
+def purge_finished_staging(db: Session, now: datetime | None = None) -> int:
+    """Delete staging rows whose job ended at least a day ago, and return how many went.
+
+    A job only clears its own rows when it succeeds, so every failed, cancelled or interrupted pull left its rows behind
+    for good: 1.5 million of them by December 2026.
+    """
+    cutoff = (now or datetime.now(timezone.utc)) - SWEEP_AFTER
+    finished = db.query(SyncJob.id).filter(
+        SyncJob.status.in_((SyncJobStatus.SUCCESSFUL, SyncJobStatus.PARTIAL, SyncJobStatus.FAILED)), SyncJob.completed_at < cutoff
+    )
+    removed = 0
+    for model in sorted({m for models in _STAGING_BY_SOURCE.values() for m in models}, key=lambda m: m.__tablename__):
+        removed += db.query(model).filter(model.job_id.in_(finished)).delete(synchronize_session=False)
+        db.commit()
+    if removed:
+        logger.info("Staging sweep removed %d rows left by finished jobs", removed)
     return removed

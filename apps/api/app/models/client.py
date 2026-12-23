@@ -70,7 +70,7 @@ class Client(Base):
     tier_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tiers.id"), nullable=False)
     start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     primary_market: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    #: Pull Search Console searches lean: daily for the last 120 days and monthly before, no country or device. Nothing
+    #: Pull Search Console searches lean: daily for the last 190 days and monthly before, no country or device. Nothing
     #: in the tool reads country or device, and most rows are a single impression. Changing it rebuilds the client's rows.
     gsc_lean_pull: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
     #: lead_gen | ecommerce | both. Null is "not said yet". An ecommerce client is measured on
