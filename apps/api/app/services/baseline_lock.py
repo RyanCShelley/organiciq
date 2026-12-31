@@ -205,6 +205,8 @@ def lock(db: Session, client: Client, user_email: str, request: BaselineLockRequ
     measured_before = lead_remeasure.events_to_measure(db, client)
     if lead_change and (lead_change["add"] or lead_change["remove"]):
         lead_conversions.sync(db, client.id, used)
+        from app.services.workspace_remeasure import protect_legacy_change
+        protect_legacy_change(db, client, measured_before)
 
     latest = (
         db.query(BaselineVersion.version)

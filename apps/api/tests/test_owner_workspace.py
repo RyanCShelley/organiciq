@@ -89,7 +89,8 @@ def test_shared_numbers_and_changed_property(client, db, owner, pilot_site):
         return client.post(path+"/chat", json={"question":"Leads and rate?", "as_of":str(AS_OF)},
                            headers=owner).json()["answer"]
     assert "not verified" in ask()
-    payload = {"revision":folder()["revision"],"confirmed":["google","ga4","events"]}
+    assert folder()["comparison"]["metrics"]["leads"]["value"] == 3
+    payload = {"as_of":str(AS_OF),"revision":folder()["revision"],"confirmed":["google","ga4","events"]}
     assert client.post(path+"/check", headers=owner, json=payload).status_code == 200
     assert client.post(path+"/check", headers=owner, json=payload).status_code == 409
     metrics = folder()["report"]["metrics"]
@@ -122,3 +123,58 @@ def test_budget_and_no_sends(client, db, owner, client_a, client_b, monkeypatch)
     assert len(calls) == 2
     assert Decimal(str(client.get(BASE,headers=owner).json()["total_usd"])) == 2 * workspace_chat.RESERVE
     assert db.query(WorkspaceTurn).count() == 4
+
+
+def test_legacy_lead_edits_cannot_bypass_preview(client, db, owner, client_a):
+    from tests.test_workspace_remeasure import seed_history
+    from app.services.workspace_remeasure import current_events
+
+    seed_history(db, client_a)
+    path = f"{BASE}/{client_a.id}"
+    client.post(path+"/activate", headers=owner)
+    res = client.post(f"/clients/{client_a.id}/baseline/lead-conversions", headers=owner,
+                      json={"lead_events": ["form"]})
+    assert res.status_code == 409
+    assert current_events(db, client_a) == []
+    assert db.query(SyncJob).count() == 0
+    preview = client.post(path+"/preview", headers=owner, json={"events": ["form"]}).json()
+    assert preview["needs_approval"] and preview["start"] and preview["end"]
+    assert db.query(SyncJob).count() == 0
+    assert client.post(path+"/confirm", headers=owner, json={"events":["other"], "token":preview["token"]}).status_code == 409
+    assert db.query(SyncJob).count() == 0
+
+
+def test_disable_preserves_private_turns_and_releases_slot(client, db, owner, client_a, client_b):
+    a, b = [f"{BASE}/{site.id}" for site in (client_a, client_b)]
+    assert client.post(a+"/activate", headers=owner).status_code == 200
+    assert client.post(a+"/chat", headers=owner, json={"question":"profile"}).status_code == 200
+    assert client.post(a+"/deactivate", headers=owner).status_code == 200
+    assert client.get(a, headers=owner).status_code == 404
+    assert client.post(b+"/activate", headers=owner).status_code == 200
+    assert not client.get(b, headers=owner).json()["history"]
+    client.post(b+"/deactivate", headers=owner)
+    client.post(a+"/activate", headers=owner)
+    assert client.get(a, headers=owner).json()["history"][0]["question"] == "profile"
+
+
+@pytest.mark.parametrize("text", ["clicks in October", "leads last year", "leads from organic search",
+                                  "which pages got the most clicks", "visits to /pricing"])
+def test_no_silent_filter_substitution(text):
+    assert workspace_chat.view_for(text) == "filter"
+    assert workspace_chat.view_for("What is our lead goal?") == "profile"
+
+
+def test_rate_uses_report_precision():
+    from app.services.workspace_metrics import _ga4_period
+    from app.services.pilot_lead_measurement import LeadSessionPeriod, LeadSessionMetrics
+    period = LeadSessionPeriod(start_date=PREVIOUS_START, end_date=AS_OF, status="measured", visits=234,
+        all_channels=LeadSessionMetrics(sessions=234, lead_sessions=10, lead_rate_pct=1000/234))
+    assert _ga4_period(period, True)["lead_rate"][0] == 4.27
+
+
+def test_reject_untrusted_job_approval(client, client_a, owner, db):
+    res = client.post("/jobs", headers={**owner, "X-OrganicIQ-Client-Id": str(client_a.id)}, json={
+        "source":"ga4", "start_date":"2025-11-01", "end_date":"2025-12-26",
+        "params":{"workspace_remeasure":{"events":["form"]}, "lead_remeasure":True}})
+    assert res.status_code in (400, 422)
+    assert db.query(SyncJob).count() == 0

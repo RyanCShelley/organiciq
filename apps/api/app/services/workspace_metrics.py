@@ -87,7 +87,7 @@ def _ga4_period(period: LeadSessionPeriod, leads_verified: bool) -> dict:
     return {
         "visits": (period.visits, visits_reason),
         "leads": (measurements.lead_sessions if measurements else None, lead_reason),
-        "lead_rate": (measurements.lead_rate_pct if measurements else None, rate_reason),
+        "lead_rate": (round(measurements.lead_rate_pct, 2) if measurements and measurements.lead_rate_pct is not None else None, rate_reason),
         "paid_leads": (period.paid.lead_sessions if period.paid else None, lead_reason),
     }
 

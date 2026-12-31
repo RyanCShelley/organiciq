@@ -1,7 +1,7 @@
 """Private owner pilot. Activation is independent of client setup and scheduling."""
 import hashlib
 import json
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -65,7 +65,7 @@ def activate(client_id: UUID, db: DB, user: Owner):
         raise HTTPException(404, "Client unavailable")
     enabled = db.query(WorkspaceClient).filter_by(owner_id=user.id)
     if not enabled.filter_by(client_id=client.id).first():
-        if not get_settings().workspace_multiple_clients and enabled.first():
+        if not get_settings().workspace_multiple_clients and _clients(db, user, True).first():
             raise HTTPException(409, "Additional clients are locked pending separation checks.")
         db.add(WorkspaceClient(owner_id=user.id, client_id=client.id))
         db.commit()
@@ -79,6 +79,15 @@ def _load(db, user, client_id, lock=False):
     if not client or client.status == ClientStatus.ARCHIVED:
         raise HTTPException(404, "Folder unavailable")
     return state, client
+
+
+@router.post("/{client_id}/deactivate")
+def deactivate(client_id: UUID, db: DB, user: Owner):
+    db.query(User.id).filter_by(id=user.id).with_for_update().one()
+    state, _ = _load(db, user, client_id, lock=True)
+    db.delete(state)  # Turns, settings, history and monthly spend remain intact.
+    db.commit()
+    return {"ok": True}
 
 
 def _digest(value):
@@ -133,12 +142,16 @@ def folder(client_id: UUID, db: DB, user: Owner, as_of: date | None = None):
     state, client = _load(db, user, client_id)
     history = (db.query(WorkspaceTurn).filter_by(client_id=client.id, owner_id=user.id)
                .filter(WorkspaceTurn.answer.isnot(None)).order_by(WorkspaceTurn.created_at.desc()).limit(30).all())
-    return {**_folder(db, client, state, as_of),
+    data = _folder(db, client, state, as_of)
+    comparison = workspace_metrics.report(db, client, date.fromisoformat(data["report"]["end"]),
+        google_verified=True, leads_verified=not workspace_remeasure.history_unverified(db, client))
+    return {**data, "comparison": comparison,
             "used_usd": float(workspace_chat.spend(db, user.id, client.id)),
             "history": [dict(question=t.question, answer=t.answer) for t in reversed(history)]}
 
 
 class Check(BaseModel):
+    as_of: date = Field(ge=workspace_metrics.MIN_REPORT_END)
     confirmed: list[Literal["google", "ga4", "events", "crawl", "profile"]]
     revision: str
 
@@ -151,7 +164,9 @@ def check(client_id: UUID, payload: Check, db: DB, user: Owner):
         raise HTTPException(409, "Client details changed. Reopen the check.")
     if set(payload.confirmed) - proof.keys() or ("events" in payload.confirmed and "ga4" not in payload.confirmed):
         raise HTTPException(409, "Leave incomplete items unchecked. Confirm GA4 before verifying lead events.")
-    state.confirmations = {k: proof[k] for k in payload.confirmed}
+    state.confirmations = {**{k: proof[k] for k in payload.confirmed},
+                           "_reviewed_at": datetime.now(timezone.utc).isoformat(),
+                           "_through": payload.as_of.isoformat()}
     db.commit()
     return {"confirmed": payload.confirmed}
 

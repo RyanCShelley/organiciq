@@ -10,6 +10,7 @@ from sqlalchemy import func
 from app.ask.engine import DEPTHS, cost_usd
 from app.core.settings import get_settings
 from app.models.workspace import WorkspaceTurn
+from app.models.ask_data import AskDataLog
 
 LABELS = {
     "clicks": "Google clicks", "impressions": "Google impressions",
@@ -25,9 +26,11 @@ def spend(db, owner_id, client_id=None):
     start = datetime.now(timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     q = db.query(func.sum(WorkspaceTurn.cost_usd)).filter(
         WorkspaceTurn.owner_id == owner_id, WorkspaceTurn.created_at >= start)
+    prior = db.query(func.sum(AskDataLog.cost_usd)).filter(AskDataLog.created_at >= start)
     if client_id is not None:
         q = q.filter(WorkspaceTurn.client_id == client_id)
-    return q.scalar() or Decimal(0)
+        prior = prior.filter(AskDataLog.client_id == client_id)
+    return (q.scalar() or Decimal(0)) + (prior.scalar() or Decimal(0))
 
 
 def classify(question):
@@ -50,10 +53,15 @@ def view_for(question):
     q = question.casefold()
     if re.search(r"\b(send|publish|email|delete|merge|sync|schedule|approve|create|update|edit)\b", q):
         return "unsupported"
-    if re.search(r"\b(clicks?|impressions?|traffic|visits?|sessions?|paid|leads?|conversions?|rate|report|numbers|performance|results|compare|summary)\b", q):
-        return "report"
     if re.search(r"\b(profile|goal|customer|audience|voice|competitors?)\b", q):
         return "profile"
+    if re.search(r"/|\d{4}|\b(organic|referrals?|pages?|url|sources?|channels?|keywords?|cities|"
+                 r"country|devices?|campaigns?|yesterday|today|week|month|quarter|year|daily|weekly|monthly|"
+                 r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|"
+                 r"sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b", q):
+        return "filter"
+    if re.search(r"\b(clicks?|impressions?|traffic|visits?|sessions?|paid|leads?|conversions?|rate|report|numbers|performance|results|compare|summary)\b", q):
+        return "report"
     if "crawl" in q:
         return "crawl"
     if re.search(r"\b(checks?|missing|verified|verify|tracking|setup)\b", q):
@@ -63,6 +71,8 @@ def view_for(question):
 
 def render(view, folder):
     checks = folder["checks"]
+    if view == "filter":
+        return "I can compare only the two 28-day periods shown. Set Report through for another end date. Page and channel breakdowns are unavailable except for the paid lead subtotal."
     if view == "unsupported":
         return "I can only read this folder. Ask about its report, profile, crawl or verification checks."
     if view == "profile":
@@ -104,7 +114,7 @@ def respond(db, workspace, folder, question):
             mode, turn.cost_usd = classify(question)
         except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError, AttributeError):
             raise HTTPException(503, "Chat unavailable. The call reservation is held pending reconciliation.") from None
-    turn.answer = render(mode or "report", folder)
+    turn.answer = render(mode or "unsupported", folder)
     db.add(turn)
     db.commit()
     return {"answer": turn.answer}

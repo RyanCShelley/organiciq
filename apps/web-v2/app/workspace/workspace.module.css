@@ -212,3 +212,13 @@
   .folderHeader { align-items: start; }
   .panel { padding: 15px; }
 }
+
+.hideClient { margin-top: 13px; }
+.comparison {
+  padding: 12px;
+  background: #f4f6ee;
+  border: 1px solid #dbe1d8;
+  border-radius: 8px;
+}
+.comparison .metrics { margin-bottom: 0; }
+.comparison p { margin-top: 4px; }

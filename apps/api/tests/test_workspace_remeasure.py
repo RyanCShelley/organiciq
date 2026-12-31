@@ -1,14 +1,17 @@
+from contextlib import contextmanager
 from datetime import timedelta
 
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import func
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.models.config import OrganicChannel
+from app.models.config import ConversionDefinition, OrganicChannel
 from app.models.ga4 import FactGa4Traffic
 from app.models.integration import ConnectionStatus, Integration, IntegrationProvider
 from app.models.job import SyncJob, SyncJobStatus, ValidationStatus
+from app.models.workspace import WorkspaceClient
 from app.services import jobs, lead_remeasure, workspace_remeasure
 
 
@@ -52,6 +55,7 @@ def test_preview_and_confirm_exact_history(db, client_a):
     assert workspace_remeasure.history_unverified(db, client_a)
     job.status = SyncJobStatus.SUCCESSFUL
     job.fact_watermark = end
+    job.params_json = {**job.params_json, "ga4_extract": {"lead_sessions_verified": True}}
     db.commit()
     assert not workspace_remeasure.history_unverified(db, client_a)
 
@@ -149,3 +153,122 @@ def test_claim_respects_running_lease_even_if_the_old_job_was_cleared(db, engine
         lease.execute(func.pg_advisory_xact_lock(jobs.LEAD_REMEASURE_EXECUTION_LOCK))
         assert jobs.claim_next_job(db, "ga4") is None
     assert jobs.claim_next_job(db, "ga4").client_id == client_a.id
+
+
+@pytest.mark.parametrize("changed", ["property", "manifest", "incomplete", None])
+def test_publish_checks_approved_scope_before_replacing_facts(db, client_a, changed):
+    from app.ingestion.ga4.publish import publish_ga4
+
+    start, _ = seed_history(db, client_a)
+    reviewed = workspace_remeasure.preview(db, client_a, ["form"])
+    workspace_remeasure.confirm(db, client_a, ["form"], reviewed["token"])
+    job = jobs.claim_next_job(db, "ga4")
+    approved = job.params_json["workspace_remeasure"]
+    manifest = {k: approved[k] for k in ("property", "path_prefix", "timezone", "start", "end")}
+    manifest.update(lead_events=["form"], complete=True, traffic_rows=0, lead_rows=0, event_rows=0)
+    if changed == "property":
+        ga4 = db.query(Integration).filter_by(client_id=client_a.id, provider=IntegrationProvider.GA4).one()
+        ga4.external_property_id = "different"
+    elif changed == "manifest":
+        manifest["lead_events"] = ["other"]
+    elif changed == "incomplete":
+        manifest["complete"] = False
+    job.params_json = {**job.params_json, "ga4_extract": manifest}
+    db.commit()
+    if changed:
+        with pytest.raises(ValueError, match="before saving|incomplete"):
+            publish_ga4(db, job)
+        assert db.query(FactGa4Traffic).filter_by(client_id=client_a.id, date=start).count() == 1
+    else:
+        assert publish_ga4(db, job) == (0, 0)
+        assert not db.query(FactGa4Traffic).filter_by(client_id=client_a.id, date=start).count()
+
+
+def test_same_events_can_remeasure_legacy_history_with_approval(db, client_a):
+    start, end = seed_history(db, client_a)
+    db.add(ConversionDefinition(client_id=client_a.id, event_name="form", conversion_name="Form",
+                                conversion_type="lead", active=True))
+    db.add(SyncJob(client_id=client_a.id, source="ga4", status=SyncJobStatus.SUCCESSFUL,
+                   start_date=start, end_date=end, params_json={"ga4_extract": {"lead_events": ["form"]}}))
+    db.commit()
+    reviewed = workspace_remeasure.preview(db, client_a, ["form"])
+    assert (reviewed["start"], reviewed["end"]) == (start.isoformat(), end.isoformat())
+    assert reviewed["needs_approval"]
+    assert db.query(SyncJob).count() == 1
+    confirmed = workspace_remeasure.confirm(db, client_a, ["form"], reviewed["token"])
+    assert confirmed["job_id"] and not confirmed["changed"]
+    assert workspace_remeasure.history_unverified(db, client_a)
+
+
+def test_same_events_need_new_history_after_the_scope_changes(db, client_a):
+    _, end = seed_history(db, client_a)
+    reviewed = workspace_remeasure.preview(db, client_a, ["form"])
+    workspace_remeasure.confirm(db, client_a, ["form"], reviewed["token"])
+    job = db.query(SyncJob).one()
+    job.status = SyncJobStatus.SUCCESSFUL
+    job.fact_watermark = end
+    job.validation_status = ValidationStatus.PASSED
+    job.params_json = {**job.params_json, "ga4_extract": {"lead_sessions_verified": True}}
+    db.commit()
+    assert not workspace_remeasure.preview(db, client_a, ["form"])["needs_approval"]
+
+    client_a.path_prefix = "/practice"
+    db.commit()
+    assert workspace_remeasure.history_unverified(db, client_a)
+    reviewed = workspace_remeasure.preview(db, client_a, ["form"])
+    assert reviewed["needs_approval"]
+    confirmed = workspace_remeasure.confirm(db, client_a, ["form"], reviewed["token"])
+    assert confirmed["job_id"] != str(job.id) and not confirmed["changed"]
+
+
+def test_activated_client_cannot_queue_or_retry_legacy_remeasurements(db, client_a, client_b, admin_user):
+    start, end = seed_history(db, client_a)
+    seed_history(db, client_b)
+    db.add(WorkspaceClient(client_id=client_a.id, owner_id=admin_user.id))
+    for client in (client_a, client_b):
+        db.add(SyncJob(client_id=client.id, source="ga4", status=SyncJobStatus.FAILED,
+                       start_date=start, end_date=end, params_json={"lead_remeasure": True}))
+    db.commit()
+    assert not lead_remeasure.due(db, client_a)
+    assert lead_remeasure.queue(db, client_a, "legacy") == {"status": "approval_required"}
+    assert lead_remeasure.due(db, client_b)
+    assert lead_remeasure.queue(db, client_b, "legacy")["status"] == "queued"
+    assert db.query(SyncJob).filter_by(client_id=client_a.id).count() == 1
+
+
+def test_legacy_job_queued_before_activation_is_held_when_claimed(db, client_a, admin_user, monkeypatch):
+    seed_history(db, client_a)
+    assert lead_remeasure.queue(db, client_a, "legacy")["status"] == "queued"
+    db.add(WorkspaceClient(client_id=client_a.id, owner_id=admin_user.id))
+    db.commit()
+    job = jobs.claim_next_job(db, "ga4")
+
+    def unexpected_handler():
+        pytest.fail("An activated client cannot start an unapproved remeasurement")
+
+    monkeypatch.setattr(jobs, "_job_handlers", unexpected_handler)
+    assert jobs.process_job(db, job).status == SyncJobStatus.FAILED
+
+
+def test_lease_release_error_preserves_completed_job(db, engine, client_a, monkeypatch):
+    seed_history(db, client_a)
+    assert lead_remeasure.queue(db, client_a, "legacy")["status"] == "queued"
+    job = jobs.claim_next_job(db, "ga4")
+    real_begin = engine.begin
+
+    @contextmanager
+    def connection_closes_with_error():
+        with real_begin() as connection:
+            yield connection
+        raise SQLAlchemyError("Connection closed while releasing the lease")
+
+    def run(session, task):
+        task.status = SyncJobStatus.SUCCESSFUL
+        session.commit()
+        return task
+
+    monkeypatch.setattr(engine, "begin", connection_closes_with_error)
+    monkeypatch.setattr(jobs, "_job_handlers", lambda: {"ga4": run})
+    assert jobs.process_job(db, job).status == SyncJobStatus.SUCCESSFUL
+    db.refresh(job)
+    assert job.status == SyncJobStatus.SUCCESSFUL

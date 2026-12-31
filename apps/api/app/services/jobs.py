@@ -1,14 +1,17 @@
+import logging
 import threading
 import time
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 from sqlalchemy import func
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.models.job import SyncJob, SyncJobStatus
 from app.schemas import SyncJobCreate
+
+logger = logging.getLogger(__name__)
 
 ACTIVE_JOB_STATUSES = (
     SyncJobStatus.QUEUED,
@@ -44,6 +47,8 @@ class OverlappingJobError(Exception):
 
 
 def enqueue_sync_job(db: Session, client_id: UUID, payload: SyncJobCreate) -> SyncJob:
+    if "workspace_remeasure" in (payload.params or {}):
+        raise ValueError("Use the owner workspace to approve a GA4 history pull")
     if payload.end_date < payload.start_date:
         raise ValueError("end_date must be on or after start_date")
 
@@ -306,11 +311,18 @@ _STOP_CHECK_EVERY_SECONDS = 2.0
 
 
 def _process_job(db: Session, job: SyncJob) -> SyncJob:
-    if job.source == "ga4" and (job.params_json or {}).get("workspace_remeasure"):
-        from app.services.workspace_remeasure import approved_scope_matches
+    params = job.params_json or {}
+    if job.source == "ga4":
+        if params.get("workspace_remeasure"):
+            from app.services.workspace_remeasure import approved_scope_matches
 
-        if not approved_scope_matches(db, job):
-            return mark_job_failed(db, job, "The approved GA4 property, lead events or dates changed")
+            if not approved_scope_matches(db, job):
+                return mark_job_failed(db, job, "The approved GA4 property, lead events or dates changed")
+        elif params.get("lead_remeasure"):
+            from app.services.lead_remeasure import requires_workspace_approval
+
+            if requires_workspace_approval(db, job.client_id):
+                return mark_job_failed(db, job, "This client requires a dated workspace approval for its GA4 history pull")
     handler = _job_handlers().get(job.source)
     if handler is None:
         return mark_job_failed(db, job, f"Unknown source: {job.source}")
@@ -327,13 +339,22 @@ def process_job(db: Session, job: SyncJob) -> SyncJob:
 
     # A stale-job cleanup can mark a slow pull failed before its worker exits.
     # Keep a separate transaction open for the execution lock across job commits.
-    with db.get_bind().begin() as lease:
-        if not lease.scalar(func.pg_try_advisory_xact_lock(LEAD_REMEASURE_EXECUTION_LOCK)):
-            job.status = SyncJobStatus.QUEUED
-            job.started_at = None
-            db.commit()
-            return job
-        return _process_job(db, job)
+    result = None
+    try:
+        with db.get_bind().begin() as lease:
+            if not lease.scalar(func.pg_try_advisory_xact_lock(LEAD_REMEASURE_EXECUTION_LOCK)):
+                job.status = SyncJobStatus.QUEUED
+                job.started_at = None
+                db.commit()
+                return job
+            result = _process_job(db, job)
+    except SQLAlchemyError:
+        if result is None:
+            raise
+        # The job session already committed its result. Failure on the separate
+        # advisory-lock connection during teardown cannot change that outcome.
+        logger.warning("Could not close the GA4 history execution lease", exc_info=True)
+    return result
 
 
 def check_stop() -> None:

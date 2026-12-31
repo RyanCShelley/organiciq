@@ -255,6 +255,8 @@ def set_lead_conversions(
 
     before = lead_remeasure.events_to_measure(db, client)
     changes = lead_conversions.sync(db, client.id, payload.lead_events)
+    from app.services.workspace_remeasure import protect_legacy_change
+    protect_legacy_change(db, client, before)
     db.commit()
     lead_remeasure.queue_if_changed(db, client, before, "Lead events changed")
     return {"changes": changes, "lead_events": lead_conversions.active_conversion_events(db, client)}

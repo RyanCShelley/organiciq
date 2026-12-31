@@ -8,7 +8,7 @@ export type WorkspaceReport = {
   end: string;
   previous_start: string;
   previous_end: string;
-  metrics: Record<MetricKey, { value: number | null; previous: number | null; source: string; reason: string | null }>;
+  metrics: Record<MetricKey, { value: number | null; previous: number | null; source: string; reason: string | null; previous_reason?: string | null }>;
 };
 
 export type WorkspaceFolder = {
@@ -25,6 +25,7 @@ export type WorkspaceFolder = {
   used_usd: number;
   history: { question: string; answer: string }[];
   report: WorkspaceReport;
+  comparison: WorkspaceReport;
 };
 
 export type RepullPreview = {

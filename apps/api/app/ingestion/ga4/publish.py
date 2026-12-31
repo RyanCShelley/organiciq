@@ -70,7 +70,7 @@ def publish_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
 
         # Hold the client and property rows while replacing facts. Fetching can take
         # long enough for the owner to reconnect the property or change its scope.
-        client = client_query.populate_existing().with_for_update().one()
+        client = client_query.populate_existing().with_for_update(key_share=True).one()
         manifest = (job.params_json or {}).get("ga4_extract") or {}
         expected = {key: approved[key] for key in ("property", "path_prefix", "timezone", "start", "end")}
         expected["lead_events"] = approved["events"]
@@ -218,6 +218,8 @@ def publish_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
         and manifest.get("traffic_rows") == traffic_count
         and manifest.get("event_rows") == event_count
         and (manifest.get("lead_rows") or 0) == lead_count)
+    if approved is not None and not replace_window:
+        raise ValueError("The approved GA4 history pull was incomplete")
     for model, payloads, grain in ((FactGa4Traffic, traffic_payloads, TRAFFIC_GRAIN),
                                     (FactGa4Event, event_payloads, EVENT_GRAIN)):
         if replace_window:

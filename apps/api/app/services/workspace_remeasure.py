@@ -45,9 +45,13 @@ def _latest_workspace_job(db: Session, client_id) -> SyncJob | None:
 def history_unverified(db: Session, client: Client) -> bool:
     """Keep leads hidden until the approved history pull is complete and settings still match."""
     job = _latest_workspace_job(db, client.id)
-    return job is not None and (
+    if job is None:
+        return False
+    extract = (job.params_json or {}).get("ga4_extract") or {}
+    return (
         job.status != SyncJobStatus.SUCCESSFUL or job.validation_status != ValidationStatus.PASSED
         or job.fact_watermark is None or job.fact_watermark < job.end_date
+        or extract.get("lead_sessions_verified") is not True
         or not approved_scope_matches(db, job)
     )
 
@@ -65,7 +69,9 @@ def _plan(db: Session, client: Client, events: list[str]) -> tuple[dict, dict]:
     current = current_events(db, client)
     measured = lead_remeasure.events_to_measure(db, client)
     latest = _latest_workspace_job(db, client.id)
-    retry = latest is not None and latest.status in (SyncJobStatus.FAILED, SyncJobStatus.PARTIAL)
+    # Old facts have no verified session evidence. An explicit preview can also
+    # recover those clients without making them change their real lead events.
+    retry = latest is None or history_unverified(db, client)
     span = lead_remeasure.window(db, client.id) if wanted != measured or retry else None
     start, end = (day.isoformat() for day in span) if span else (None, None)
     scope = _scope(db, client)
@@ -78,7 +84,7 @@ def _plan(db: Session, client: Client, events: list[str]) -> tuple[dict, dict]:
         reason = "Confirm the connected GA4 property before approving a history pull"
     state = dict(client=str(client.id), events=wanted, start=start, end=end,
                  current=current, measured=measured, **scope, reason=reason)
-    state["retry_job"] = str(latest.id) if retry else None
+    state["retry_job"] = str(latest.id) if latest is not None else None
     result = dict(events=wanted, start=start, end=end, needs_approval=span is not None, reason=reason)
     return state, result
 
@@ -145,3 +151,13 @@ def approved_scope_matches(db: Session, job: SyncJob, *, lock_connection: bool =
         **_scope(db, client, lock_connection=lock_connection), events=lead_remeasure.events_to_measure(db, client),
         start=job.start_date.isoformat(), end=job.end_date.isoformat(),
     )
+
+
+def protect_legacy_change(db: Session, client: Client, before: list[str]) -> None:
+    """Run before committing legacy settings. Activated accounts require the dated preview."""
+    if not lead_remeasure.requires_workspace_approval(db, client.id):
+        return
+    db.flush()
+    if sorted(before) != sorted(lead_remeasure.events_to_measure(db, client)):
+        db.rollback()
+        raise HTTPException(409, "Review lead events and the exact history dates in the owner workspace.")

@@ -84,7 +84,7 @@ def test_a_later_pull_reaches_back_two_weeks_and_replaces_the_window(db, ads_cli
     client, _ = ads_client
     ads_pull.pull(db, client, today=TODAY)
     again = ads_pull.pull(db, client, today=TODAY)
-    assert again["from"] == (TODAY - timedelta(days=14)).isoformat()
+    assert again["from"] == (date(2026, 11, 4) - timedelta(days=14)).isoformat()
     assert db.query(AdsDaily).filter(AdsDaily.client_id == client.id).count() == 2, "the same days are not added twice"
 
 
@@ -306,3 +306,11 @@ def test_one_report_failing_is_named_and_the_others_are_still_kept(db, ads_clien
     assert account.last_error == "What people searched for: DEADLINE_EXCEEDED: the report took too long" and account.last_pull_at is not None
     assert db.query(AdsDaily).filter(AdsDaily.client_id == client.id).count() == 2 and db.query(AdsMarketDaily).filter(AdsMarketDaily.client_id == client.id).count() == 2
     assert [t.term for t in db.query(AdsSearchTerm).filter(AdsSearchTerm.client_id == client.id)] == ["pool leak detection near me"], "the searches from the last good pull are kept, not wiped"
+
+
+def test_ads_catches_up_per_account_after_failure(db, ads_client):
+    site, _ = ads_client
+    ads_pull.pull(db, site, today=TODAY)
+    later = TODAY + timedelta(days=42)
+    assert ads_pull._window(db, site, "1835262013", later) == (date(2026, 10, 21), later)
+    assert ads_pull._window(db, site, "other", later) == (later - timedelta(days=90), later)

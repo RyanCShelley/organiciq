@@ -71,6 +71,12 @@ def _params(reason: str) -> dict[str, Any]:
     return {FLAG: True, "reason": reason, "requested_at": datetime.now(timezone.utc).isoformat()}
 
 
+def requires_workspace_approval(db: Session, client_id) -> bool:
+    from app.models.workspace import WorkspaceClient
+
+    return db.query(WorkspaceClient.client_id).filter_by(client_id=client_id).first() is not None
+
+
 def queue(db: Session, client, reason: str) -> dict[str, Any]:
     """Queue the re-pull. Call after the change is committed. Returns what happened, for the response.
 
@@ -78,6 +84,8 @@ def queue(db: Session, client, reason: str) -> dict[str, Any]:
     started, so it will measure with the new events). If one is running, the worker queues the
     re-pull when it ends (see after_job).
     """
+    if requires_workspace_approval(db, client.id):
+        return {"status": "approval_required"}
     span = window(db, client.id)
     if span is None:
         return {"status": "nothing_stored"}
@@ -194,6 +202,8 @@ def due(db: Session, client) -> bool:
     purpose: right after a deploy that could start full-history re-pulls for clients whose events changed
     before this existed, and history re-pulls for other clients wait for a go-ahead. A mismatch from a
     change during a running pull is queued by after_job when that pull ends."""
+    if requires_workspace_approval(db, client.id):
+        return False
     job = _newest_remeasure(db, client.id)
     return (job is not None and job.status == SyncJobStatus.FAILED
             and not (job.params_json or {}).get("workspace_remeasure"))

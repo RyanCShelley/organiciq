@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 
 const ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
-const WRITES = new Set(["activate", "check", "preview", "confirm", "chat"]);
+const WRITES = new Set(["activate", "deactivate", "check", "preview", "confirm", "chat"]);
 
 function result(value: unknown, status = 200) {
   return NextResponse.json(value, { status, headers: { "Cache-Control": "private, no-store" } });
@@ -38,7 +38,7 @@ async function forward(request: NextRequest, method: "GET" | "POST") {
   }
 
   let body: unknown;
-  if (method === "POST" && action !== "activate") {
+  if (method === "POST" && action !== "activate" && action !== "deactivate") {
     try {
       if (!request.headers.get("content-type")?.includes("application/json")) {
         return result({ detail: "Send workspace changes as JSON." }, 415);

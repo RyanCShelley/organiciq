@@ -53,8 +53,9 @@ function errorText(error: unknown) {
 
 export function Workspace({ initial, transport = request }: { initial: WorkspaceIndex; transport?: WorkspaceTransport }) {
   const [data, setData] = useState(initial);
-  const [clientId, setClientId] = useState(initial.clients[0]?.id ?? null);
+  const [clientId, setClientId] = useState<string | null>(initial.clients[0]?.id ?? null);
   const [startCheck, setStartCheck] = useState(false);
+  const [hideTarget, setHideTarget] = useState<string | null>(null);
   const [eligible, setEligible] = useState<WorkspaceClient[] | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -100,6 +101,27 @@ export function Workspace({ initial, transport = request }: { initial: Workspace
     }
   }
 
+  async function deactivate(client: WorkspaceClient) {
+    setPending(true);
+    setError("");
+    try {
+      await transport<{ ok: true }>({ client: client.id, action: "deactivate" }, { body: null });
+      indexVersion.current++;
+      setData((current) => ({
+        ...current,
+        clients: current.clients.filter((item) => item.id !== client.id),
+      }));
+      setClientId((id) => id === client.id ? null : id);
+      setHideTarget(null);
+      setEligible(null);
+      await refresh();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setPending(false);
+    }
+  }
+
   return (
     <div className={styles.shell}>
       <header className={styles.header}>
@@ -118,7 +140,7 @@ export function Workspace({ initial, transport = request }: { initial: Workspace
                 type="button"
                 key={client.id}
                 aria-current={selected?.id === client.id ? "page" : undefined}
-                onClick={() => { setStartCheck(false); setClientId(client.id); setEligible(null); }}
+                onClick={() => { setStartCheck(false); setClientId(client.id); setEligible(null); setHideTarget(null); }}
               >
                 <strong>{client.name}</strong><small>{client.domain}</small>
               </button>
@@ -139,6 +161,20 @@ export function Workspace({ initial, transport = request }: { initial: Workspace
               )) : <p className={styles.muted}>No other clients are available.</p>}
             </div>
           )}
+          {selected && (
+            <div className={styles.hideClient}>
+              {hideTarget === selected.id ? (
+                <div className={styles.confirmPanel} role="group" aria-label={`Hide ${selected.name}?`}>
+                  <h3>Hide {selected.name}?</h3>
+                  <p className={styles.muted}>Its data and chat history stay saved. You can enable it again later.</p>
+                  <div className={styles.formRow}>
+                    <button type="button" className={styles.button} disabled={pending} onClick={() => void deactivate(selected)}>Hide folder</button>
+                    <button type="button" className={styles.button} disabled={pending} onClick={() => setHideTarget(null)}>Cancel</button>
+                  </div>
+                </div>
+              ) : <button type="button" className={styles.link} disabled={pending} onClick={() => setHideTarget(selected.id)}>Hide this client</button>}
+            </div>
+          )}
           {error && <p className={styles.error} role="alert">{error}</p>}
           <a className={styles.link} href="/">Back to Organic IQ</a>
         </aside>
@@ -147,7 +183,7 @@ export function Workspace({ initial, transport = request }: { initial: Workspace
             <Folder key={selected.id} client={selected} cap={data.cap_usd} initiallyCheck={startCheck} transport={transport} refreshIndex={refresh} />
           ) : (
             <section className={`${styles.panel} ${styles.empty}`}>
-              <h1>Open your first client folder</h1>
+              <h1>{data.clients.length ? "Choose a client folder" : "Open a client folder"}</h1>
               <p className={styles.muted}>Enable an existing client to review its connections, report and chat.</p>
               <button type="button" className={`${styles.button} ${styles.primary}`} disabled={pending} onClick={() => void getEligible()}>
                 Choose a client
@@ -178,7 +214,7 @@ function Folder({
         <div><h1>{client.name}</h1><p className={styles.muted}>{client.domain}</p></div>
         <form className={styles.formRow} onSubmit={(event) => { event.preventDefault(); setAsOf(dateDraft); }}>
           <label className={styles.label} htmlFor="workspace-end">Report through
-            <input id="workspace-end" className={styles.textField} type="date" value={dateDraft} onChange={(event) => setDateDraft(event.target.value)} />
+            <input id="workspace-end" className={styles.textField} type="date" min="2000-01-01" value={dateDraft} onChange={(event) => setDateDraft(event.target.value)} />
           </label>
           <button type="submit" className={styles.button}>Apply</button>
           {asOf && <button type="button" className={styles.button} onClick={() => { setDateDraft(""); setAsOf(""); }}>Latest</button>}
@@ -210,6 +246,7 @@ function FolderData({
   refreshIndex: () => Promise<void>;
 }) {
   const [folder, setFolder] = useState<WorkspaceFolder | null>(null);
+  const [feedback, setFeedback] = useState("");
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const lifecycle = useRef<AbortController | null>(null);
@@ -256,11 +293,11 @@ function FolderData({
         <section className={styles.panel}>
           <div className={styles.chatHeader}>
             <h2>Client check</h2>
-            <button type="button" className={styles.button} aria-expanded={checkOpen} onClick={() => setCheckOpen(!checkOpen)}>
+            <button type="button" className={styles.button} aria-expanded={checkOpen} onClick={() => { setCheckOpen(!checkOpen); setFeedback(""); }}>
               {checkOpen ? "Hide checks" : "Review checks"}
             </button>
           </div>
-          {checkOpen ? <ClientCheck key={folder.revision} folder={folder} transport={transport} reload={reload} /> : (
+          {checkOpen ? <ClientCheck key={folder.revision} folder={folder} transport={transport} reload={reload} feedback={feedback} setFeedback={setFeedback} /> : (
             <p className={styles.muted}>{folder.confirmed.length} of 5 confirmed</p>
           )}
         </section>
@@ -293,6 +330,7 @@ function Report({ report }: { report: WorkspaceReport }) {
               <small className={styles.muted}>
                 {metric.source} · Previous {metric.previous === null ? "not verified" : number.format(metric.previous) + suffix}
                 {metric.reason ? ` · ${metric.reason}` : ""}
+                {metric.previous_reason && metric.previous_reason !== metric.reason ? ` · Previous period: ${metric.previous_reason}` : ""}
               </small>
             </div>
           );
@@ -321,10 +359,38 @@ function Profile({ profile }: { profile: WorkspaceFolder["checks"]["profile"] })
   );
 }
 
-function ClientCheck({ folder, transport, reload }: {
+function VerificationComparison({ report }: { report: WorkspaceReport }) {
+  const comparisonKeys: MetricKey[] = ["clicks", "impressions", "leads", "lead_rate"];
+  return (
+    <div className={styles.comparison}>
+      <h3>Unconfirmed values for source comparison</h3>
+      <p className={styles.muted}>
+        {formatWorkspaceDate(report.start)} – {formatWorkspaceDate(report.end)}. Compare these stored values with Search Console or GA4 for the same dates before confirming.
+      </p>
+      <dl className={styles.metrics}>
+        {metrics.filter(([key]) => comparisonKeys.includes(key)).map(([key, title]) => {
+          const metric = report.metrics[key];
+          return (
+            <div key={key}>
+              <dt>{title}</dt>
+              <dd className={metric.value === null ? styles.unverified : undefined}>
+                {metric.value === null ? "Unavailable" : number.format(metric.value) + (key === "lead_rate" ? "%" : "")}
+              </dd>
+              <small className={styles.muted}>{metric.source}{metric.reason ? ` · ${metric.reason}` : ""}</small>
+            </div>
+          );
+        })}
+      </dl>
+    </div>
+  );
+}
+
+function ClientCheck({ folder, transport, reload, feedback, setFeedback }: {
   folder: WorkspaceFolder;
   transport: WorkspaceTransport;
   reload: () => Promise<void>;
+  feedback: string;
+  setFeedback: (value: string) => void;
 }) {
   const [confirmed, setConfirmed] = useState(folder.confirmed);
   const [eventsText, setEventsText] = useState(folder.checks.events.join("\n"));
@@ -332,7 +398,6 @@ function ClientCheck({ folder, transport, reload }: {
   const [editingEvents, setEditingEvents] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [feedback, setFeedback] = useState("");
   const settings = `/${encodeURIComponent(folder.client.slug)}/settings`;
   const checks: [CheckKey, string, string | null, string | undefined, string][] = [
     ["google", "Search Console listing", folder.checks.google, `${settings}/connections`, "I compared the selected listing and totals directly with Search Console."],
@@ -358,6 +423,7 @@ function ClientCheck({ folder, transport, reload }: {
   return (
     <div>
       <p className={`${styles.muted} ${styles.subhead}`}>Review what’s on file. You can leave an item unchecked and keep working.</p>
+      <VerificationComparison report={folder.comparison} />
       <div className={styles.checks}>
         {checks.map(([key, label, evidence, link, confirmation]) => (
           <div className={styles.check} key={key}>
@@ -412,7 +478,7 @@ function ClientCheck({ folder, transport, reload }: {
       {error && <p className={styles.error} role="alert">{error}</p>}
       {feedback && <p className={styles.muted} role="status">{feedback}</p>}
       <button className={`${styles.button} ${styles.primary}`} type="button" disabled={busy || editingEvents || confirmed.length === folder.confirmed.length && confirmed.every((key) => folder.confirmed.includes(key))} onClick={() => void action(async () => {
-        await transport({ client: folder.client.id, action: "check" }, { body: { confirmed, revision: folder.revision } });
+        await transport({ client: folder.client.id, action: "check" }, { body: { confirmed, revision: folder.revision, as_of: folder.report.end } });
         await reload();
         setFeedback("Checks saved.");
       })}>Save checks</button>
@@ -466,7 +532,7 @@ function Chat({ folder, cap, transport, reload, refreshIndex }: {
     <section className={`${styles.panel} ${styles.chat}`} aria-label={`Chat about ${folder.client.name}`}>
       <div className={styles.chatHeader}>
         <h2>Ask Organic IQ</h2>
-        <p className={styles.muted}>{money.format(folder.used_usd)} of {money.format(cap)} this month</p>
+        <p className={styles.muted}>{money.format(folder.used_usd)} used · {money.format(Math.max(0, cap - folder.used_usd))} left</p>
       </div>
       {entries.length || pending ? (
         <div className={styles.history} ref={history} aria-live="polite">
