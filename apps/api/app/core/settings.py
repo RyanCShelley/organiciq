@@ -57,8 +57,6 @@ class Settings(BaseSettings):
     #: Google no longer requires a developer token; when one is set it is still sent.
     google_ads_developer_token: str = ""
     google_ads_api_version: str = "v26"
-    #: The daily Google Ads pull runs once, after this UTC hour.
-    ads_pull_hour_utc: int = 12
     #: When, each day, the live pages of confirmed actions are read to see which changes have gone live.
     task_verify_hour_utc: int = 14
     google_data_oauth_redirect_uri: str = "http://127.0.0.1:8000/oauth/google/callback"

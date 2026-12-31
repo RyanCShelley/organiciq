@@ -93,7 +93,7 @@ def remove_account(customer_id: str, client: Annotated[Client, Depends(require_c
 
 @router.post("/pull")
 def pull_now(client: Annotated[Client, Depends(require_client)], _: Annotated[AuthUser, Depends(require_sma_admin)], db: Annotated[Session, Depends(get_db)]) -> dict:
-    """Pull every Google Ads account this client has now, instead of waiting for the daily run."""
+    """Pull every Google Ads account this client has on explicit request."""
     try:
         return ads_pull.pull(db, client)
     except google_ads.GoogleAdsError as exc:

@@ -275,7 +275,7 @@ def _job_handlers() -> dict[str, object]:
         "site_crawl": run_site_crawl_job,
         # Bing's query statistics are weekly; scheduled by daily_sync.enqueue_due_bing_syncs.
         "bing_query_stats": run_bing_query_stats_job,
-        # Google Ads for a client on Ads Accelerator, every account it has; queued daily by ads_pull.maybe_pull_ads and by Pull data.
+        # Keep explicit and previously queued jobs processable during retirement.
         "google_ads": run_google_ads_job,
         # Asks the AI platforms the watchlist's paired prompts; monthly, by daily_sync.enqueue_due_llm_runs.
         "llm_visibility": run_llm_visibility_job,

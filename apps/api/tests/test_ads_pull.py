@@ -127,14 +127,14 @@ def test_a_client_can_have_several_accounts_and_an_lsa_account_is_read_by_campai
     assert db.query(AdsDaily).filter(AdsDaily.client_id == client.id, AdsDaily.account_id == "9876543210").count() == 1, "its earlier rows stay when its refresh fails"
 
 
-def test_google_ads_is_a_pull_data_source_and_runs_as_a_job(db, ads_client):
+def test_general_pull_excludes_ads_but_existing_jobs_can_finish(db, ads_client):
     from app.models.job import SyncJob, SyncJobStatus
     from app.schemas import SyncJobCreate
     from app.services import data_pull, jobs
 
     client, _ = ads_client
     plan = {p["source"]: p for p in data_pull.pull_plan(db, client, today=TODAY)}
-    assert plan["google_ads"]["label"] == "Google Ads" and "90 days" in plan["google_ads"]["reach"]
+    assert "google_ads" not in plan
     job = jobs.enqueue_sync_job(db, client.id, SyncJobCreate(source="google_ads", start_date=TODAY, end_date=TODAY))
     done = jobs.process_job(db, db.get(SyncJob, job.id))
     assert done.status == SyncJobStatus.SUCCESSFUL and done.records_written == 2 and "through" in done.error_message
@@ -145,27 +145,20 @@ def test_a_pull_needs_an_account_and_says_so(db, client_a):
         ads_pull.pull(db, client_a, today=TODAY)
 
 
-def test_the_daily_run_pulls_each_client_on_ads_accelerator_and_records_a_failure_without_stopping(db, ads_client, monkeypatch):
+def test_existing_ads_job_records_a_failure_without_stopping(db, ads_client, monkeypatch):
     client, _ = ads_client
-    monkeypatch.setattr(ads_pull.get_settings(), "ads_pull_hour_utc", 0)
+    from app.schemas import SyncJobCreate
+    from app.services import jobs
 
     def refuse(token, customer, query):
         raise google_ads.GoogleAdsError("PERMISSION_DENIED: the account is not linked to the manager account")
 
     monkeypatch.setattr(google_ads, "search", refuse)
-    assert ads_pull.maybe_pull_ads(db) is True
-    db.refresh(client)
-    from app.models.job import SyncJob
-
-    jobs = db.query(SyncJob).filter(SyncJob.client_id == client.id, SyncJob.source == "google_ads").all()
-    assert len(jobs) == 1, "queued as a job, so it shows in Pull data"
-    from app.services import jobs as job_runner
-
-    done = job_runner.process_job(db, jobs[0])
+    job = jobs.enqueue_sync_job(db, client.id, SyncJobCreate(source="google_ads", start_date=TODAY, end_date=TODAY))
+    done = jobs.process_job(db, job)
     assert done.status.value == "failed" and "not linked" in done.error_message
     account = db.query(ClientAdsAccount).filter(ClientAdsAccount.client_id == client.id).one()
     assert "not linked" in account.last_error and account.last_pull_at is None
-    assert ads_pull.maybe_pull_ads(db) is False, "once a day"
 
 
 def test_googles_rest_rows_are_read_and_its_errors_are_put_in_plain_words(monkeypatch):
