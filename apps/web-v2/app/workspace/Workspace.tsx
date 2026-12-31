@@ -360,15 +360,14 @@ function Profile({ profile }: { profile: WorkspaceFolder["checks"]["profile"] })
 }
 
 function VerificationComparison({ report }: { report: WorkspaceReport }) {
-  const comparisonKeys: MetricKey[] = ["clicks", "impressions", "leads", "lead_rate"];
   return (
     <div className={styles.comparison}>
       <h3>Unconfirmed values for source comparison</h3>
       <p className={styles.muted}>
-        {formatWorkspaceDate(report.start)} – {formatWorkspaceDate(report.end)}. Compare these stored values with Search Console or GA4 for the same dates before confirming.
+        {formatWorkspaceDate(report.start)} – {formatWorkspaceDate(report.end)}. Previous period {formatWorkspaceDate(report.previous_start)} – {formatWorkspaceDate(report.previous_end)}. Compare these stored values with Search Console or GA4 for the same dates before confirming.
       </p>
       <dl className={styles.metrics}>
-        {metrics.filter(([key]) => comparisonKeys.includes(key)).map(([key, title]) => {
+        {metrics.map(([key, title]) => {
           const metric = report.metrics[key];
           return (
             <div key={key}>
@@ -376,7 +375,7 @@ function VerificationComparison({ report }: { report: WorkspaceReport }) {
               <dd className={metric.value === null ? styles.unverified : undefined}>
                 {metric.value === null ? "Unavailable" : number.format(metric.value) + (key === "lead_rate" ? "%" : "")}
               </dd>
-              <small className={styles.muted}>{metric.source}{metric.reason ? ` · ${metric.reason}` : ""}</small>
+              <small className={styles.muted}>Previous {metric.previous === null ? "unavailable" : number.format(metric.previous) + (key === "lead_rate" ? "%" : "")} · {metric.source}{metric.reason ? ` · ${metric.reason}` : ""}</small>
             </div>
           );
         })}
@@ -507,7 +506,7 @@ function Chat({ folder, cap, transport, reload, refreshIndex }: {
   async function send(event: FormEvent) {
     event.preventDefault();
     const draft = question.trim();
-    if (draft.length < 3 || pending || limitReached) return;
+    if (draft.length < 3 || pending) return;
     setPending(draft);
     setError("");
     setQuestion("");
@@ -546,12 +545,12 @@ function Chat({ folder, cap, transport, reload, refreshIndex }: {
         </div>
       ) : <p className={styles.muted}>Ask about this client’s report. The answer uses the same dates and verified numbers.</p>}
       {error && <p className={styles.error} role="alert">{error}</p>}
-      {limitReached && <p className={styles.muted}>This client reached its monthly chat limit.</p>}
+      {limitReached && <p className={styles.muted}>Monthly limit reached. Stored answers are still available.</p>}
       <form onSubmit={(event) => void send(event)}>
         <label className={styles.label} htmlFor="workspace-question">Question about {folder.client.name}
-          <textarea id="workspace-question" className={styles.textField} value={question} disabled={limitReached} maxLength={1500} onChange={(event) => setQuestion(event.target.value)} placeholder="How many visits became leads?" />
+          <textarea id="workspace-question" className={styles.textField} value={question} maxLength={1500} onChange={(event) => setQuestion(event.target.value)} placeholder="How many visits became leads?" />
         </label>
-        <button type="submit" className={`${styles.button} ${styles.primary}`} disabled={question.trim().length < 3 || !!pending || limitReached}>Ask</button>
+        <button type="submit" className={`${styles.button} ${styles.primary}`} disabled={question.trim().length < 3 || !!pending}>Ask</button>
       </form>
     </section>
   );

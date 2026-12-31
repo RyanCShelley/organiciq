@@ -14,6 +14,7 @@ class WorkspaceClient(Base):
 
     client_id: Mapped[UUID] = mapped_column(ForeignKey("clients.id", ondelete="CASCADE"), primary_key=True)
     owner_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    hidden: Mapped[bool] = mapped_column(default=False, server_default="false")
     confirmations: Mapped[dict] = mapped_column(JSONB, default=dict)
 
 

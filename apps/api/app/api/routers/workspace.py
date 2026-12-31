@@ -39,7 +39,7 @@ def _summary(client):
 
 
 def _clients(db, user, enabled):
-    activated = db.query(WorkspaceClient.client_id).filter_by(owner_id=user.id)
+    activated = db.query(WorkspaceClient.client_id).filter_by(owner_id=user.id, hidden=False)
     condition = Client.id.in_(activated)
     return db.query(Client).filter(Client.status != ClientStatus.ARCHIVED,
                                    condition if enabled else ~condition).order_by(Client.client_name, Client.id)
@@ -64,16 +64,19 @@ def activate(client_id: UUID, db: DB, user: Owner):
     if not client:
         raise HTTPException(404, "Client unavailable")
     enabled = db.query(WorkspaceClient).filter_by(owner_id=user.id)
-    if not enabled.filter_by(client_id=client.id).first():
-        if not get_settings().workspace_multiple_clients and _clients(db, user, True).first():
+    state = enabled.filter_by(client_id=client.id).first()
+    if state is None:
+        if not get_settings().workspace_multiple_clients and enabled.first():
             raise HTTPException(409, "Additional clients are locked pending separation checks.")
         db.add(WorkspaceClient(owner_id=user.id, client_id=client.id))
-        db.commit()
+    elif state.hidden:
+        state.hidden = False
+    db.commit()
     return _summary(client)
 
 
 def _load(db, user, client_id, lock=False):
-    q = db.query(WorkspaceClient).filter_by(owner_id=user.id, client_id=client_id)
+    q = db.query(WorkspaceClient).filter_by(owner_id=user.id, client_id=client_id, hidden=False)
     state = (q.with_for_update() if lock else q).one_or_none()
     client = db.get(Client, client_id) if state else None
     if not client or client.status == ClientStatus.ARCHIVED:
@@ -85,7 +88,7 @@ def _load(db, user, client_id, lock=False):
 def deactivate(client_id: UUID, db: DB, user: Owner):
     db.query(User.id).filter_by(id=user.id).with_for_update().one()
     state, _ = _load(db, user, client_id, lock=True)
-    db.delete(state)  # Turns, settings, history and monthly spend remain intact.
+    state.hidden = True  # Preserve the history approval guard and pilot slot.
     db.commit()
     return {"ok": True}
 

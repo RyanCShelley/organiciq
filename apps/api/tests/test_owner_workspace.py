@@ -96,6 +96,7 @@ def test_shared_numbers_and_changed_property(client, db, owner, pilot_site):
     metrics = folder()["report"]["metrics"]
     assert [metrics[k]["value"] for k in ("leads","paid_leads","lead_rate","visits","clicks")] == [3,2,30,10,28]
     answer = ask()
+    assert "all channels" in answer and "filters are not applied" in answer
     assert "Leads · 3 " in answer and "Paid leads · 2 " in answer and "Lead rate · 30.0%" in answer
     db.query(Integration).filter_by(client_id=site.id, provider=IntegrationProvider.GA4).update(
         {"external_property_id":"new-property"})
@@ -144,12 +145,15 @@ def test_legacy_lead_edits_cannot_bypass_preview(client, db, owner, client_a):
     assert db.query(SyncJob).count() == 0
 
 
-def test_disable_preserves_private_turns_and_releases_slot(client, db, owner, client_a, client_b):
+def test_hide_preserves_private_turns_and_slot(client, db, owner, client_a, client_b, monkeypatch):
     a, b = [f"{BASE}/{site.id}" for site in (client_a, client_b)]
     assert client.post(a+"/activate", headers=owner).status_code == 200
     assert client.post(a+"/chat", headers=owner, json={"question":"profile"}).status_code == 200
     assert client.post(a+"/deactivate", headers=owner).status_code == 200
     assert client.get(a, headers=owner).status_code == 404
+    assert client.get(BASE, headers=owner).json()["clients"] == []
+    assert client.post(b+"/activate", headers=owner).status_code == 409
+    monkeypatch.setattr(get_settings(), "workspace_multiple_clients", True)
     assert client.post(b+"/activate", headers=owner).status_code == 200
     assert not client.get(b, headers=owner).json()["history"]
     client.post(b+"/deactivate", headers=owner)
@@ -178,3 +182,68 @@ def test_reject_untrusted_job_approval(client, client_a, owner, db):
         "params":{"workspace_remeasure":{"events":["form"]}, "lead_remeasure":True}})
     assert res.status_code in (400, 422)
     assert db.query(SyncJob).count() == 0
+
+
+def test_three_folders_isolate_metrics_and_chat(client, db, owner, client_a, client_b, tier, monkeypatch):
+    from app.models.gsc import FactGscDaily
+
+    monkeypatch.setattr(get_settings(), "workspace_multiple_clients", True)
+    group = ClientGroup(name="Related", slug="related")
+    db.add(group)
+    db.flush()
+    client_a.group_id = client_b.group_id = group.id
+    paths = []
+    period = {"as_of": str(AS_OF)}
+    for i, site in enumerate((client_a, client_b, _make_client(db, tier, "Outside"))):
+        _google(db, site)
+        db.flush()
+        db.query(FactGscDaily).filter_by(client_id=site.id, clicks=1).update({"clicks": i + 1})
+        db.commit()
+        path = f"{BASE}/{site.id}"
+        paths.append(path)
+        assert client.post(path + "/activate", headers=owner).status_code == 200
+        revision = client.get(path, params=period, headers=owner).json()["revision"]
+        payload = dict(period, revision=revision, confirmed=["google"])
+        assert client.post(path + "/check", json=payload, headers=owner).status_code == 200
+        reply = client.post(path + "/chat", json=dict(period, question="Google clicks"), headers=owner)
+        assert reply.status_code == 200
+    for i in (0, 1, 2, 0):
+        data = client.get(paths[i], params=period, headers=owner).json()
+        expected = 28 * (i + 1)
+        assert data["report"]["metrics"]["clicks"]["value"] == expected
+        assert len(data["history"]) == 1
+        assert f"clicks · {expected} vs {expected}" in data["history"][0]["answer"].lower()
+
+
+def test_concurrent_workspace_calls_reserve_once(client, db, owner, admin_user, client_a, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from fastapi import HTTPException
+    from sqlalchemy.orm import Session
+
+    from app.api.routers.workspace import Question, chat
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "ask_monthly_cap_usd", float(workspace_chat.RESERVE))
+    monkeypatch.setattr(settings, "anthropic_api_key", "fake")
+    monkeypatch.setattr(workspace_chat, "classify", lambda q: ("profile", workspace_chat.RESERVE))
+    site_id = client_a.id
+    assert client.post(f"{BASE}/{site_id}/activate", headers=owner).status_code == 200
+    engine, user_id = db.get_bind(), admin_user.id
+    start = Barrier(2)
+
+    def ask():
+        with Session(engine) as session:
+            user = session.get(User, user_id)
+            start.wait(timeout=5)
+            try:
+                chat(site_id, Question(question="What matters?"), session, user)
+                return 200
+            except HTTPException as exc:
+                return exc.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(ask) for _ in range(2)]
+        assert sorted(f.result(timeout=15) for f in futures) == [200, 429]
+    assert db.query(WorkspaceTurn).count() == 1

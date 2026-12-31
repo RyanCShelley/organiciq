@@ -55,9 +55,9 @@ def view_for(question):
         return "unsupported"
     if re.search(r"\b(profile|goal|customer|audience|voice|competitors?)\b", q):
         return "profile"
-    if re.search(r"/|\d{4}|\b(organic|referrals?|pages?|url|sources?|channels?|keywords?|cities|"
+    if re.search(r"(?<!\w)/|\b(?:q[1-4]|days?|direct|city|brand|bing|mobile|facebook|chatgpt|ads)\b|\d{4}|\b(organic|referrals?|pages?|url|sources?|channels?|keywords?|cities|"
                  r"country|devices?|campaigns?|yesterday|today|week|month|quarter|year|daily|weekly|monthly|"
-                 r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|"
+                 r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may(?=\s+\d)|jun(?:e)?|jul(?:y)?|aug(?:ust)?|"
                  r"sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b", q):
         return "filter"
     if re.search(r"\b(clicks?|impressions?|traffic|visits?|sessions?|paid|leads?|conversions?|rate|report|numbers|performance|results|compare|summary)\b", q):
@@ -87,7 +87,8 @@ def render(view, folder):
         missing = [key for key in checks if key not in folder["confirmed"]]
         return "Not verified · " + ", ".join(missing) if missing else "All five checks confirmed."
     report = folder["report"]
-    lines = [f"{report['start']} – {report['end']} vs {report['previous_start']} – {report['previous_end']}"]
+    lines = ["Folder totals · Google Search Console and GA4 (all channels, including paid). Other filters are not applied.",
+             f"{report['start']} – {report['end']} vs {report['previous_start']} – {report['previous_end']}"]
     for key, name in LABELS.items():
         metric = report["metrics"][key]
         def display(value):
