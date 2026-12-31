@@ -45,12 +45,54 @@ Use with [README → Deploy](../README.md#deploy-railway--vercel) and [`.env.exa
 
 ## After first API deploy
 
+Check both endpoints on the API deployment before seeding.
+
+```bash
+curl -fsS "https://<api-host>/health"
+curl -fsS "https://<api-host>/ready"
+```
+
 ```bash
 # Railway one-off / shell on api service — once only
 python -m app.seed
 ```
 
-Confirm: `curl -s https://<api-host>/health` → `{"status":"ok"}`.
+## Migration readiness and rollout
+
+`/health` checks API liveness. It returns HTTP 200 with `"migrations":"failed"` and `"status":"degraded"` when Alembic fails. `/ready` returns HTTP 200 with `{"status":"ready","migrations":"ok"}` after `alembic upgrade head` succeeds and the launcher records success for the current boot. It returns HTTP 503 with `"migrations":"failed"` or `"migrations":"unknown"` otherwise. Use the API startup logs to diagnose a failure.
+
+1. Record the currently deployed image and database revision. Take a recoverable backup and rehearse the restore and candidate migrations on an isolated copy. Verify whether the current API and worker can run against the migrated schema before rolling out the release.
+2. Keep the existing Railway check in place while introducing the new endpoint. Verify the candidate on a separate environment with a successful `/ready` probe and a read-only authenticated request. In that environment, verify that a failed migration gives `/health` HTTP 200 and `/ready` HTTP 503 and skips the embedded worker.
+3. Verify the candidate deployment directly before promoting it. A successful `/health` response alone leaves migration status unchecked. Treat a `/ready` response of 503 as a stop condition and inspect the logs and database revision.
+4. After the endpoint is deployed and verified, switch the API service’s Railway deployment healthcheck path to `/ready` as a separate configuration change. On the next deployment, confirm Railway accepts the new instance only when `/ready` succeeds. Separate worker services have their own deployment lifecycle. Keep them on a schema-compatible image until the candidate migration succeeds.
+
+### Rollback
+
+If the candidate fails readiness, keep traffic on the last working API where possible. Check the database revision and migration logs before retrying or reverting. A rollback of the API image leaves the database at its current revision. Use the previous image only when it is compatible with the resulting schema and can start against that revision. Check the API and worker separately.
+
+If the previous image predates `/ready`, restore Railway’s deployment healthcheck to `/health` for that image and verify the migration state and a read-only API request before sending traffic to it. If an image rollback is incompatible, use a reviewed forward fix or rehearse recovery to a new database from the backup. Before switching databases, coordinate write downtime, validate the restored data and account for writes since the backup.
+
+### Backup restore rehearsal
+
+1. Prepare a fresh database on a disposable Postgres instance isolated from production. Use compatible Postgres client tools and the same database major version and extensions as the source. Use a rehearsal-only role that has access solely to the restore destination. Keep all workers disabled and omit external provider credentials.
+2. From an authorized backup environment, use a read-only source connection to create a custom-format dump. Set `SOURCE_PG_URL` to a libpq DSN for the approved source and `RESTORE_PG_URL` to a libpq DSN for the empty rehearsal database. Supply credentials through the approved secret mechanism. Verify the restore destination’s host and database before running the restore. Store the dump only in approved private storage.
+
+   ```bash
+   umask 077
+   : "${SOURCE_PG_URL:?Set the approved backup source}"
+   : "${RESTORE_PG_URL:?Set the isolated restore destination}"
+   : "${BACKUP_FILE:?Set a new file in approved private storage}"
+   pg_dump --dbname="$SOURCE_PG_URL" --format=custom --file="$BACKUP_FILE"
+   pg_restore --list "$BACKUP_FILE"
+   pg_restore --dbname="$RESTORE_PG_URL" --exit-on-error --single-transaction \
+     --no-owner --no-privileges "$BACKUP_FILE"
+   psql "$RESTORE_PG_URL" -v ON_ERROR_STOP=1 \
+     -c 'SELECT version_num FROM alembic_version;' \
+     -c 'SELECT count(*) FROM clients;'
+   ```
+
+3. Check the restored Alembic revision and representative row counts against the backup’s expected contents. Point the candidate API’s `DATABASE_URL` at the copy and start it through `scripts/start-api.sh` with `EMBEDDED_WORKER=false`. Verify that the restored database upgrades to the candidate’s Alembic head, `/ready` returns HTTP 200, and a read-only request returns expected data. Record the backup timestamp, restored revision, time to recover and validation results.
+4. Remove the rehearsal service and database once validated. Handle the dump under the approved backup retention policy.
 
 ## Smoke test
 
@@ -115,7 +157,7 @@ A platform with no key is skipped, not failed. A key typed with a missing `=` is
 `scripts/start-api.sh` runs Alembic on each API start. v2 adds **0070 to 0082** on top of the live chain
 (baseline `0069_ga4_native_channels`). They only add tables and columns; a test
 (`tests/test_migrations_additive_only.py`) refuses anything else. Run them against a **copy of the production
-database first** if Railway lets you, and confirm `/health` answers `{"status":"ok","migrations":"..."}` after.
+database first**, and confirm `/ready` answers `{"status":"ready","migrations":"ok"}` after.
 
 ## Sign-in domain
 
