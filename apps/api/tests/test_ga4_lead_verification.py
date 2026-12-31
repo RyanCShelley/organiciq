@@ -1,0 +1,40 @@
+from datetime import date
+
+import pytest
+
+from app.ingestion.channels import classify_channel
+from app.ingestion.ga4.publish import publish_ga4
+from app.models.config import OrganicChannel
+from app.models.ga4 import StagingGa4Traffic
+from app.models.job import SyncJob
+
+
+@pytest.mark.parametrize("source", ["chat.openai.com", "(direct)"])
+def test_paid_group_takes_precedence_over_referrer(source):
+    assert classify_channel(source, "(none)", [], "Paid Search") == OrganicChannel.PAID_SEARCH
+
+
+@pytest.mark.parametrize("page,count,complete,scope,expected", [
+    ("/", 2, True, None, True),
+    ("/", 2, True, "/other", False),
+    ("/", 0, True, None, True),
+    ("/", 3, True, None, False),  # capped to the two visits
+    ("/other", 1, True, None, False),  # no matching traffic
+    ("/", 1, False, None, False),
+])
+def test_publication_records_lead_coverage(db, client_a, page, count, complete, scope, expected):
+    day = date(2026, 12, 1)
+    job = SyncJob(client_id=client_a.id, source="ga4", start_date=day, end_date=day,
+                  params_json={"ga4_extract": {
+                      "path_prefix": scope, "complete": complete, "start": day.isoformat(), "end": day.isoformat(),
+                      "traffic_rows": 1, "event_rows": 0, "lead_rows": 1, "lead_events": ["contact"],
+                  }})
+    db.add(job)
+    db.flush()
+    for basis, url, visits in [("legacy", "/", 2), ("lead_sessions", page, count)]:
+        db.add(StagingGa4Traffic(client_id=client_a.id, job_id=job.id, raw={}, date=day,
+                                 landing_page=url, report_basis=basis, sessions=visits))
+    db.flush()
+    publish_ga4(db, job)
+    db.refresh(job)
+    assert job.params_json["ga4_extract"]["lead_sessions_verified"] is expected

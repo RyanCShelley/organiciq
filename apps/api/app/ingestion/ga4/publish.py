@@ -177,12 +177,15 @@ def publish_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
             channel_of(row.session_source, row.session_medium, row.session_default_channel_group),
             row.session_source or "", row.session_medium or "")
         lead_by_grain[key] = lead_by_grain.get(key, Decimal(0)) + (row.sessions or Decimal(0))
+    leads_reconciled = bool(manifest_lead_events)
     for payload in traffic_payloads:
         if not manifest_lead_events:
             payload["lead_sessions"] = None
             continue
         # Separate GA4 reports can disagree by a visit; a row never has more visits with a lead than visits.
-        leads = lead_by_grain.get(tuple(payload[c] for c in TRAFFIC_GRAIN), Decimal(0))
+        leads = lead_by_grain.pop(tuple(payload[c] for c in TRAFFIC_GRAIN), Decimal(0))
+        if not 0 <= leads <= payload["sessions"]:
+            leads_reconciled = False
         payload["lead_sessions"] = min(leads, payload["sessions"])
     event_payloads = _merge_on_grain(event_payloads, EVENT_GRAIN, ("event_count",))
 
@@ -240,5 +243,13 @@ def publish_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
 
     from app.ingestion.ga4.publish_native import publish_native_channels
     native_traffic, native_events = publish_native_channels(db, job, client, rules)
+    # Keep the proof in the same transaction as the facts. An unmatched
+    # numerator or a capped count must not look like verified lead coverage.
+    if manifest:
+        job.params_json = {**job.params_json, "ga4_extract": {
+            **manifest,
+            "lead_sessions_verified": (replace_window and leads_reconciled and not lead_by_grain
+                                       and manifest.get("path_prefix") == scope),
+        }}
     db.commit()
     return len(traffic_payloads) + native_traffic, len(event_payloads) + native_events
