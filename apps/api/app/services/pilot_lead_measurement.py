@@ -7,7 +7,7 @@ from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel
-from sqlalchemy import func, select, true
+from sqlalchemy import Date, String, cast, func, literal, select, true
 from sqlalchemy.orm import Session
 
 from app.core.urls import normalize_path_prefix
@@ -30,6 +30,7 @@ MeasurementStatus = Literal[
     "unsupported_exclusion",
     "unverified_coverage",
     "missing_traffic_days",
+    "lead_mismatch",
     "unmeasured_lead_sessions",
 ]
 
@@ -52,13 +53,15 @@ class LeadSessionPeriod(BaseModel):
 
 class PilotLeadMeasurement(BaseModel):
     client_id: UUID
+    requested_end: date
+    fallback_reason: MeasurementStatus | None = None
     source: Literal["ga4"] = "ga4"
     lead_events: list[str]
     current: LeadSessionPeriod
     previous: LeadSessionPeriod
 
 
-def _daily_traffic(db: Session, client_id: UUID, start: date, end: date):
+def _daily_traffic(db: Session, client_id: UUID, start: date, end: date, zone: str):
     sessions, leads, unmeasured = lead_rate.columns(db, client_id)
     daily = (
         db.query(
@@ -69,12 +72,18 @@ def _daily_traffic(db: Session, client_id: UUID, start: date, end: date):
         .group_by(FactGa4Traffic.date, FactGa4Traffic.channel)
         .subquery()
     )
+    days = select((literal(start, Date) + func.generate_series(0, (end-start).days)).label("day")).subquery()
     manifest = SyncJob.params_json["ga4_extract"]
     # Read the facts and their most recent possible publisher in the same DB snapshot.
     # An unverified newer publish may have left older fact rows behind.
     job = (
         select(
             SyncJob.start_date, SyncJob.end_date, SyncJob.fact_watermark,
+            cast(func.timezone(zone, SyncJob.started_at), Date).label("pull_date"),
+            (manifest["timezone"].astext == zone).label("zone_matches"),
+            manifest["lead_channel_version"].astext.label("channel_version"),
+            manifest["traffic_dates"].has_key(cast(days.c.day, String)).label("expected_traffic"),
+            manifest["lead_mismatches"].has_key(cast(days.c.day, String)).label("mismatch"),
             SyncJob.status.label("job_status"), SyncJob.validation_status,
             manifest["complete"].label("complete"), manifest["property"].astext.label("property_id"),
             manifest["start"].astext.label("manifest_start"), manifest["end"].astext.label("manifest_end"),
@@ -85,7 +94,7 @@ def _daily_traffic(db: Session, client_id: UUID, start: date, end: date):
         .where(
             SyncJob.client_id == client_id,
             SyncJob.source == "ga4",
-            daily.c.day.between(SyncJob.start_date, SyncJob.end_date),
+            days.c.day.between(SyncJob.start_date, SyncJob.end_date),
             (
                 SyncJob.status.in_((SyncJobStatus.SUCCESSFUL, SyncJobStatus.PARTIAL,
                                    SyncJobStatus.NORMALIZING, SyncJobStatus.VALIDATING))
@@ -94,10 +103,11 @@ def _daily_traffic(db: Session, client_id: UUID, start: date, end: date):
         )
         .order_by(func.coalesce(SyncJob.started_at, SyncJob.created_at).desc(), SyncJob.id.desc())
         .limit(1)
-        .correlate(daily)
+        .correlate(days)
         .lateral()
     )
-    return db.query(daily, job).select_from(daily).outerjoin(job, true()).all()
+    return (db.query(days.c.day, daily.c.channel, daily.c.sessions, daily.c.leads, daily.c.unmeasured, job)
+            .select_from(days).outerjoin(job, true()).outerjoin(daily, days.c.day == daily.c.day).all())
 
 
 def _verified(row, events: list[str], property_id: str, path_prefix: str | None) -> bool:
@@ -106,6 +116,10 @@ def _verified(row, events: list[str], property_id: str, path_prefix: str | None)
         and row.validation_status == ValidationStatus.PASSED
         and row.fact_watermark is not None
         and row.day <= row.fact_watermark
+        and row.zone_matches and row.pull_date is not None and row.day < row.pull_date
+        and row.channel_version == "paid-first-v1"
+        and row.mismatch is False
+        and row.expected_traffic is (row.channel is not None)
         and row.complete is True
         and row.lead_sessions_verified is True
         and row.manifest_start == row.start_date.isoformat()
@@ -129,12 +143,17 @@ def _period(start: date, end: date, rows, events: list[str], property_id: str, p
            for rule in mixed_exclusions):
         return LeadSessionPeriod(**period, status="unsupported_exclusion")
     rows = [row for row in rows if start <= row.day <= end]
-    if len({row.day for row in rows}) != WINDOW_DAYS:
+    if any(row.mismatch for row in rows):
+        return LeadSessionPeriod(**period, status="lead_mismatch")
+    if len({row.day for row in rows}) != WINDOW_DAYS or any(
+        row.expected_traffic and row.channel is None for row in rows
+    ):
         return LeadSessionPeriod(**period, status="missing_traffic_days")
     if not all(_verified(row, events, property_id, path_prefix) for row in rows):
         return LeadSessionPeriod(**period, status="unverified_coverage")
     if any(row.unmeasured for row in rows):
         return LeadSessionPeriod(**period, status="unmeasured_lead_sessions")
+    rows = [row for row in rows if row.channel is not None]
     return LeadSessionPeriod(
         **period,
         status="measured",
@@ -145,7 +164,7 @@ def _period(start: date, end: date, rows, events: list[str], property_id: str, p
     )
 
 
-def measure_pilot_leads(db: Session, client: Client, *, as_of: date) -> PilotLeadMeasurement:
+def measure_pilot_leads(db: Session, client: Client, *, as_of: date, latest: bool = False) -> PilotLeadMeasurement:
     current_end = as_of
     current_start = current_end - timedelta(days=WINDOW_DAYS - 1)
     previous_end = current_start - timedelta(days=1)
@@ -171,7 +190,7 @@ def measure_pilot_leads(db: Session, client: Client, *, as_of: date) -> PilotLea
     if status is not None or not property_id:
         status = status or "unverified_coverage"
         return PilotLeadMeasurement(
-            client_id=client.id,
+            client_id=client.id, requested_end=as_of,
             lead_events=events,
             current=LeadSessionPeriod(start_date=current_start, end_date=current_end, status=status),
             previous=LeadSessionPeriod(start_date=previous_start, end_date=previous_end, status=status),
@@ -180,11 +199,34 @@ def measure_pilot_leads(db: Session, client: Client, *, as_of: date) -> PilotLea
     exclusions = db.query(LeadExclusion).filter(LeadExclusion.client_id == client.id).all()
     mixed_exclusions = [rule for rule in exclusions if rule.event_name and
                         (rule.url_pattern or rule.session_source or rule.date_from or rule.date_to)]
-    rows = _daily_traffic(db, client.id, previous_start, current_end)
     path_prefix = normalize_path_prefix(client.path_prefix)
+    if latest:
+        # Do not silently treat yesterday as settled. Anchor on a published watermark
+        # and check one additional period for late or incomplete daily extracts.
+        through = db.query(func.max(SyncJob.fact_watermark)).filter(
+            SyncJob.client_id == client.id, SyncJob.source == "ga4",
+            SyncJob.status.in_((SyncJobStatus.SUCCESSFUL, SyncJobStatus.PARTIAL)),
+            SyncJob.validation_status == ValidationStatus.PASSED,
+        ).scalar()
+        current_end = min(as_of, through or as_of)
+    first = current_end - timedelta(days=(3 if latest else 2) * WINDOW_DAYS - 1)
+    rows = _daily_traffic(db, client.id, first, current_end, client.timezone)
+    for offset in range(WINDOW_DAYS + 1 if latest else 1):
+        end = current_end - timedelta(days=offset)
+        start = end - timedelta(days=WINDOW_DAYS - 1)
+        candidate = _period(start, end, rows, events, property_id, path_prefix, mixed_exclusions)
+        if offset == 0:
+            first_status = candidate.status
+        if offset == 0 or candidate.status == "measured":
+            current = candidate
+        if candidate.status in ("measured", "unsupported_exclusion"):
+            break
+    previous_end = current.start_date - timedelta(days=1)
+    previous_start = previous_end - timedelta(days=WINDOW_DAYS - 1)
     return PilotLeadMeasurement(
-        client_id=client.id,
+        client_id=client.id, requested_end=as_of,
+        fallback_reason=("unverified_coverage" if current_end < as_of else first_status) if current.end_date < as_of else None,
         lead_events=events,
-        current=_period(current_start, current_end, rows, events, property_id, path_prefix, mixed_exclusions),
+        current=current,
         previous=_period(previous_start, previous_end, rows, events, property_id, path_prefix, mixed_exclusions),
     )

@@ -218,6 +218,7 @@ def fetch_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
         for row in native_events])
     job.params_json = {**(job.params_json or {}), "ga4_extract": {
         "complete": complete, "start": job.start_date.isoformat(), "end": job.end_date.isoformat(),
+        "timezone": client.timezone if client else None,
         "property": property_id, "path_prefix": scope, "native_complete": native_enabled, "native_traffic_rows": len(native_traffic),
         "native_event_rows": len(native_events), "native_traffic_pages": getattr(native_traffic, "pages", []),
         "native_event_pages": getattr(native_events, "pages", []), "traffic_rows": len(traffic_rows), "event_rows": len(event_rows),

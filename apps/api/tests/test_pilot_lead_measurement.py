@@ -33,10 +33,13 @@ def _job(db, site, start, end, *, seq=0, events=None, property_id=PROPERTY,
          status=SyncJobStatus.SUCCESSFUL, through=None, verified=True, path_prefix=None):
     manifest = {"complete": True, "start": str(start), "end": str(end), "property": property_id,
                 "lead_events": ["generate_lead"] if events is None else events, "path_prefix": path_prefix}
+    manifest.update(timezone=site.timezone, lead_channel_version="paid-first-v1", lead_mismatches={},
+                    traffic_dates=[str(start + timedelta(days=i)) for i in range((end-start).days + 1)])
     if verified is not None:
         manifest["lead_sessions_verified"] = verified
     db.add(SyncJob(
         client_id=site.id, source="ga4", start_date=start, end_date=end, status=status,
+        started_at=datetime(2025, 12, 30, tzinfo=timezone.utc) + timedelta(minutes=seq),
         created_at=datetime(2025, 12, 30, tzinfo=timezone.utc) + timedelta(minutes=seq),
         validation_status=ValidationStatus.PASSED, fact_watermark=through or end,
         params_json={"ga4_extract": manifest},
@@ -193,3 +196,43 @@ def test_pilot_withholds_ineligible_clients(client, db, pilot_site, admin_user, 
     for period in (response.json()["current"], response.json()["previous"]):
         assert period["status"] == expected
         assert period["non_paid"] is None
+
+def test_explicit_empty_day_and_late_default(client, db, pilot_site, admin_user):
+    _both_periods(db, pilot_site)
+    db.flush()
+    job = db.query(SyncJob).filter_by(client_id=pilot_site.id, source="ga4", end_date=AS_OF).one()
+    manifest = dict(job.params_json["ga4_extract"])
+    manifest["traffic_dates"] = manifest["traffic_dates"][:-1]
+    job.params_json = {"ga4_extract": manifest}
+    db.query(FactGa4Traffic).filter_by(client_id=pilot_site.id, date=AS_OF).delete()
+    db.commit()
+    result = client.get(PATH.split("?")[0], headers=_headers(admin_user, pilot_site)).json()
+    assert result["current"]["end_date"] == str(AS_OF)
+    assert result["current"]["non_paid"]["sessions"] == 270
+    assert result["requested_end"] != str(AS_OF)
+    assert result["fallback_reason"] == "unverified_coverage"
+
+
+@pytest.mark.parametrize("case", ["early", "mismatch"])
+def test_rejects_only_the_affected_period(client, db, pilot_site, admin_user, case):
+    _both_periods(db, pilot_site)
+    _job(db, pilot_site, PREVIOUS_START, AS_OF, seq=10)
+    db.flush()
+    job = db.query(SyncJob).filter_by(client_id=pilot_site.id, start_date=PREVIOUS_START, end_date=AS_OF).one()
+    if case == "early":
+        db.query(SyncJob).filter(SyncJob.client_id == pilot_site.id, SyncJob.id != job.id).delete()
+        job.started_at = datetime(2025, 12, 28, 10, tzinfo=ZoneInfo(pilot_site.timezone))
+    else:
+        job.params_json = {"ga4_extract": {**job.params_json["ga4_extract"], "lead_mismatches": {str(AS_OF): 1}}}
+    db.commit()
+    result = client.get(PATH, headers=_headers(admin_user, pilot_site)).json()
+    assert result["current"]["status"] == ("lead_mismatch" if case == "mismatch" else "unverified_coverage")
+    assert result["previous"]["status"] == "measured"
+    latest = client.get(PATH.split("?")[0], headers=_headers(admin_user, pilot_site)).json()
+    assert latest["current"]["end_date"] == str(AS_OF - timedelta(days=1))
+
+
+def test_invalid_timezone(client, db, pilot_site, admin_user):
+    pilot_site.timezone = "invalid/zone"
+    db.commit()
+    assert client.get(PATH, headers=_headers(admin_user, pilot_site)).status_code == 422

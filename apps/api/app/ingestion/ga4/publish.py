@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+from collections import Counter
 from collections.abc import Sequence
 from decimal import Decimal
 from typing import Any
@@ -177,7 +179,7 @@ def publish_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
             channel_of(row.session_source, row.session_medium, row.session_default_channel_group),
             row.session_source or "", row.session_medium or "")
         lead_by_grain[key] = lead_by_grain.get(key, Decimal(0)) + (row.sessions or Decimal(0))
-    leads_reconciled = bool(manifest_lead_events)
+    mismatches = Counter()
     for payload in traffic_payloads:
         if not manifest_lead_events:
             payload["lead_sessions"] = None
@@ -185,7 +187,7 @@ def publish_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
         # Separate GA4 reports can disagree by a visit; a row never has more visits with a lead than visits.
         leads = lead_by_grain.pop(tuple(payload[c] for c in TRAFFIC_GRAIN), Decimal(0))
         if not 0 <= leads <= payload["sessions"]:
-            leads_reconciled = False
+            mismatches[str(payload["date"])] += 1
         payload["lead_sessions"] = min(leads, payload["sessions"])
     event_payloads = _merge_on_grain(event_payloads, EVENT_GRAIN, ("event_count",))
 
@@ -245,9 +247,19 @@ def publish_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
     # Keep the proof in the same transaction as the facts. An unmatched
     # numerator or a capped count must not look like verified lead coverage.
     if manifest:
+        mismatches.update(str(key[1]) for key in lead_by_grain)
+        if mismatches:
+            logging.getLogger(__name__).warning(
+                "GA4 job %s has %d unmatched or capped lead rows across %d days",
+                job.id, sum(mismatches.values()), len(mismatches),
+            )
         job.params_json = {**job.params_json, "ga4_extract": {
             **manifest,
-            "lead_sessions_verified": (replace_window and leads_reconciled and not lead_by_grain
+            "lead_mismatches": dict(mismatches),
+            "traffic_dates": sorted({str(row["date"]) for row in traffic_payloads}),
+            "lead_channel_version": "paid-first-v1",
+            "lead_sessions_verified": (replace_window and bool(manifest_lead_events)
+                                       and manifest.get("timezone") == client.timezone
                                        and manifest.get("path_prefix") == scope),
         }}
     native_traffic, native_events = publish_native_channels(db, job, client, rules)

@@ -26,6 +26,7 @@ def test_publication_records_lead_coverage(db, client_a, page, count, complete, 
     day = date(2026, 12, 1)
     job = SyncJob(client_id=client_a.id, source="ga4", start_date=day, end_date=day,
                   params_json={"ga4_extract": {
+                      "timezone": client_a.timezone,
                       "path_prefix": scope, "complete": complete, "start": day.isoformat(), "end": day.isoformat(),
                       "traffic_rows": 1, "event_rows": 0, "lead_rows": 1, "lead_events": ["contact"],
                   }})
@@ -37,4 +38,12 @@ def test_publication_records_lead_coverage(db, client_a, page, count, complete, 
     db.flush()
     publish_ga4(db, job)
     db.refresh(job)
-    assert job.params_json["ga4_extract"]["lead_sessions_verified"] is expected
+    manifest = job.params_json["ga4_extract"]
+    assert manifest["lead_sessions_verified"] is (complete and scope is None)
+    assert manifest["lead_mismatches"] == ({str(day): 1} if page != "/" or count > 2 else {})
+    assert (manifest["lead_sessions_verified"] and not manifest["lead_mismatches"]) is expected
+    assert manifest["traffic_dates"] == [str(day)]
+
+
+def test_paid_medium_with_unassigned_group():
+    assert classify_channel("bing", "cpc", [], "Unassigned", paid_first=True) == OrganicChannel.OTHER_PAID

@@ -66,6 +66,20 @@ python -m app.seed
 3. Verify the candidate deployment directly before promoting it. A successful `/health` response alone leaves migration status unchecked. Treat a `/ready` response of 503 as a stop condition and inspect the logs and database revision.
 4. After the endpoint is deployed and verified, switch the API service’s Railway deployment healthcheck path to `/ready` as a separate configuration change. On the next deployment, confirm Railway accepts the new instance only when `/ready` succeeds. Separate worker services have their own deployment lifecycle. Keep them on a schema-compatible image until the candidate migration succeeds.
 
+A failed migration stops the embedded worker, including syncs and the health digest. Before promotion, configure an independent external alert for a timeout or non-200 response on `/ready`. Exercise it against the isolated failure case and confirm the owner receives it. The existing liveness probe and digest cannot provide this alert.
+
+### Organic IQ pilot release gates
+
+The [Round 2 analytical workspace](https://plrs.sh/app/artifacts/wa_4dc26981-f19d-4f63-8cd8-a317dbf8c730) is part of launch. The data release alone cannot pass product acceptance.
+
+- Implement Portfolio, Funnel Overview, Visibility & AI, and Monthly Plan in the existing web app. Use the light sidebar, shared filters, and charts beside ranked tables from Round 2. Preserve the client and dates during drill-down. Compare screenshots against the reference and verify keyboard and narrow-screen use.
+- Start with a client's visibility, traffic and leads, expand a topic to its terms and prompts, inspect the mapped page, and propose work directly from that evidence. Verify the owner can change or skip it, and that routine work stays separate from growth allowances. Use the agreed plan limits and authenticated permissions throughout. Exclude prototype fixtures, hard-coded roles and sample numbers.
+- Exercise tracking, shared crawl, both audits, page editing, human-reviewed Teamwork handoff, monthly decisions and report approval on an isolated client before enabling the new workflow. Client-scoped chat must use the same rules, sources and approvals when connected. Test client switching for stale results and drafts.
+- Verify the GA4 property timezone matches the client timezone and confirm the event list. Old jobs lack daily evidence. Obtain separate authorization before remeasuring at least 56 completed days for a pilot client. Reconcile both periods against GA4 including repeated events, midnight boundaries, late adjustments and paid referrals. Validate the provider's settling delay before relying on yesterday. The reader rejects a pull started before local day end.
+- Compare `GET /v2/clients/overview/lead-measurement` with the source using assigned staff access. Explicit dates stay fixed. The default checks up to 28 earlier end dates from the last validated watermark. Display requested and actual dates and fallback reason, and withhold unavailable counts. Ecommerce remains unsupported in this reader.
+- Before promotion, quantify visits whose native paid group overrides AI or direct, and unassigned CPC, PPC and paidsearch visits. New GA4 facts use paid-first-v1. Native service reports retain their original attribution. Avoid mixed-version comparisons on legacy dashboards and in decisions until both periods use consistent facts. Reverting the image does not restore earlier fact classifications.
+- General pulls exclude Ads. Historical reports and explicit pulls remain available during retirement. Check individual account coverage before interpreting old Ads totals, especially after a failed or partial report.
+
 ### Rollback
 
 If the candidate fails readiness, keep traffic on the last working API where possible. Check the database revision and migration logs before retrying or reverting. A rollback of the API image leaves the database at its current revision. Use the previous image only when it is compatible with the resulting schema and can start against that revision. Check the API and worker separately.

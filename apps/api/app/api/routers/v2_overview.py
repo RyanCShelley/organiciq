@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 from typing import Annotated
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
@@ -34,7 +34,11 @@ def get_pilot_lead_measurement(
     db: Annotated[Session, Depends(get_db)],
     as_of: date | None = Query(default=None, ge=date(2000, 1, 1)),
 ) -> PilotLeadMeasurement:
-    today = datetime.now(ZoneInfo(client.timezone or "UTC")).date()
+    try:
+        today = datetime.now(ZoneInfo(client.timezone or "")).date()
+    except (ValueError, ZoneInfoNotFoundError):
+        raise HTTPException(status_code=422, detail="Correct the client timezone before measuring leads") from None
     if as_of is not None and as_of >= today:
         raise HTTPException(status_code=422, detail="as_of must be a completed day in the client's timezone")
-    return measure_pilot_leads(db, client, as_of=as_of or today - timedelta(days=1))
+    return measure_pilot_leads(db, client, as_of=as_of or today - timedelta(days=1),
+                               latest=as_of is None)

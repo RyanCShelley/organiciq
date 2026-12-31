@@ -39,6 +39,8 @@ def classify_channel(
         OrganicChannel.CROSS_NETWORK, OrganicChannel.OTHER_PAID,
     }:
         return google_channels[native]
+    if paid_first and native in {"", "unassigned", "(not set)"} and med in {"cpc", "ppc", "paidsearch"}:
+        return OrganicChannel.OTHER_PAID
     if src in {"(direct)", "direct"} and med in {"(none)", "none", ""}:
         return OrganicChannel.DIRECT_UNATTRIBUTED
 
