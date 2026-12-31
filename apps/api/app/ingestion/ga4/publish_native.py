@@ -14,7 +14,7 @@ def native_mapping_definition(rules):
     rule_definition = [{"channel": r.channel.value, "source": r.match_source, "medium": r.match_medium,
         "host": r.match_host_contains, "priority": r.priority, "active": r.active} for r in sorted(rules, key=lambda r: (r.priority, str(r.id)))]
     rule_key = hashlib.sha256(json.dumps(rule_definition, sort_keys=True).encode()).hexdigest()[:12]
-    mapping_version = "ga4-native-v1:" + rule_key
+    mapping_version = "ga4-native-v2:" + rule_key
     return mapping_version, rule_definition
 
 

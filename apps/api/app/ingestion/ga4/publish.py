@@ -242,7 +242,6 @@ def publish_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
         db.execute(event_stmt, batch)
 
     from app.ingestion.ga4.publish_native import publish_native_channels
-    native_traffic, native_events = publish_native_channels(db, job, client, rules)
     # Keep the proof in the same transaction as the facts. An unmatched
     # numerator or a capped count must not look like verified lead coverage.
     if manifest:
@@ -251,5 +250,6 @@ def publish_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
             "lead_sessions_verified": (replace_window and leads_reconciled and not lead_by_grain
                                        and manifest.get("path_prefix") == scope),
         }}
+    native_traffic, native_events = publish_native_channels(db, job, client, rules)
     db.commit()
     return len(traffic_payloads) + native_traffic, len(event_payloads) + native_events

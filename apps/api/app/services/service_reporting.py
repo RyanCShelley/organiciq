@@ -121,7 +121,7 @@ def build_service_reporting(db, client, current_period, previous_period):
         "headline_scope": "whole_site", "settings": settings,
         "current_period": [str(d) for d in current_period] if current_period else None,
         "previous_period": [str(d) for d in previous_period] if previous_period else None,
-        "basis": "ga4_page_channel_breakdown", "mapping_version": "ga4-native-v1",
+        "basis": "ga4_page_channel_breakdown", "mapping_version": "ga4-native-v2",
         "rows": [row(key, LABELS[key], SERVICE_CHANNELS[key]) for key in enabled],
         "combined": row("combined", "Combined agency services", combined),
         "ai_referrals": row("ai_referrals", "AI referrals included in OrganicIQ", frozenset((Channel.AI_REFERRAL,))),
