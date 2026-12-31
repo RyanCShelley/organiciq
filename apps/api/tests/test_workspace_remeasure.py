@@ -236,10 +236,11 @@ def test_activated_client_cannot_queue_or_retry_legacy_remeasurements(db, client
     assert db.query(SyncJob).filter_by(client_id=client_a.id).count() == 1
 
 
-def test_legacy_job_queued_before_activation_is_held_when_claimed(db, client_a, admin_user, monkeypatch):
+@pytest.mark.parametrize("hidden", [False, True])
+def test_legacy_job_queued_before_activation_is_held_when_claimed(db, client_a, admin_user, monkeypatch, hidden):
     seed_history(db, client_a)
     assert lead_remeasure.queue(db, client_a, "legacy")["status"] == "queued"
-    db.add(WorkspaceClient(client_id=client_a.id, owner_id=admin_user.id))
+    db.add(WorkspaceClient(client_id=client_a.id, owner_id=admin_user.id, hidden=hidden))
     db.commit()
     job = jobs.claim_next_job(db, "ga4")
 

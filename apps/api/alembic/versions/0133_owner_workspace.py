@@ -13,7 +13,6 @@ def upgrade():
     op.create_table("workspace_clients",
         sa.Column("client_id", sa.UUID(), sa.ForeignKey("clients.id", ondelete="CASCADE"), primary_key=True),
         sa.Column("owner_id", sa.UUID(), sa.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
-        sa.Column("hidden", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("confirmations", JSONB(), nullable=False))
     op.create_table("workspace_turns",
         sa.Column("id", sa.UUID(), primary_key=True),

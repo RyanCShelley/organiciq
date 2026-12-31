@@ -47,7 +47,8 @@ def _clients(db, user, enabled):
 
 @router.get("")
 def index(db: DB, user: Owner):
-    return dict(clients=[_summary(c) for c in _clients(db, user, True)],
+    return dict(single_client=not get_settings().workspace_multiple_clients,
+                clients=[_summary(c) for c in _clients(db, user, True)],
                 total_usd=float(workspace_chat.spend(db, user.id)), cap_usd=get_settings().ask_monthly_cap_usd)
 
 

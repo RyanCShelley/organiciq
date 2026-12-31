@@ -60,7 +60,7 @@ function folder(client: WorkspaceClient): WorkspaceFolder {
 }
 
 export function WorkspaceFixture({ empty = false }: { empty?: boolean }) {
-  const initial: WorkspaceIndex = { clients: empty ? [] : pool.slice(0, 2), total_usd: empty ? 0 : 0.27, cap_usd: 20 };
+  const initial: WorkspaceIndex = { single_client: empty, clients: empty ? [] : pool.slice(0, 2), total_usd: empty ? 0 : 0.27, cap_usd: 20 };
   const enabled = useRef(new Map(initial.clients.map((client) => [client.id, folder(client)])));
   const hidden = useRef(new Map<string, WorkspaceFolder>());
   const request: WorkspaceTransport = async <T,>(params?: Record<string, string>, options?: { body?: unknown; signal?: AbortSignal }) => {

@@ -1,5 +1,5 @@
 export type WorkspaceClient = { id: string; name: string; slug: string; domain: string };
-export type WorkspaceIndex = { clients: WorkspaceClient[]; total_usd: number; cap_usd: number };
+export type WorkspaceIndex = { single_client: boolean; clients: WorkspaceClient[]; total_usd: number; cap_usd: number };
 export type CheckKey = "google" | "ga4" | "events" | "crawl" | "profile";
 export type MetricKey = "clicks" | "impressions" | "visits" | "leads" | "lead_rate" | "paid_leads";
 

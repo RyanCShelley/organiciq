@@ -81,6 +81,10 @@ export function Workspace({ initial, transport = request }: { initial: Workspace
   }
 
   async function activate(client: WorkspaceClient) {
+    const warning = data.single_client
+      ? " This pilot has one client slot. Hiding this folder will not free the slot."
+      : "";
+    if (!window.confirm(`Enable ${client.name} (${client.domain})?${warning}`)) return;
     setPending(true);
     setError("");
     try {

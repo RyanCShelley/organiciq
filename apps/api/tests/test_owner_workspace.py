@@ -126,18 +126,23 @@ def test_budget_and_no_sends(client, db, owner, client_a, client_b, monkeypatch)
     assert db.query(WorkspaceTurn).count() == 4
 
 
-def test_legacy_lead_edits_cannot_bypass_preview(client, db, owner, client_a):
+@pytest.mark.parametrize("hidden", [False, True])
+def test_legacy_lead_edits_cannot_bypass_preview(client, db, owner, client_a, hidden):
     from tests.test_workspace_remeasure import seed_history
     from app.services.workspace_remeasure import current_events
 
     seed_history(db, client_a)
     path = f"{BASE}/{client_a.id}"
     client.post(path+"/activate", headers=owner)
+    if hidden:
+        assert client.post(path+"/deactivate", headers=owner).status_code == 200
     res = client.post(f"/clients/{client_a.id}/baseline/lead-conversions", headers=owner,
                       json={"lead_events": ["form"]})
     assert res.status_code == 409
     assert current_events(db, client_a) == []
     assert db.query(SyncJob).count() == 0
+    if hidden:
+        assert client.post(path+"/activate", headers=owner).status_code == 200
     preview = client.post(path+"/preview", headers=owner, json={"events": ["form"]}).json()
     assert preview["needs_approval"] and preview["start"] and preview["end"]
     assert db.query(SyncJob).count() == 0
@@ -186,6 +191,7 @@ def test_reject_untrusted_job_approval(client, client_a, owner, db):
 
 def test_three_folders_isolate_metrics_and_chat(client, db, owner, client_a, client_b, tier, monkeypatch):
     from app.models.gsc import FactGscDaily
+    from tests.test_pilot_lead_measurement import configure_pilot, _both_periods
 
     monkeypatch.setattr(get_settings(), "workspace_multiple_clients", True)
     group = ClientGroup(name="Related", slug="related")
@@ -195,7 +201,10 @@ def test_three_folders_isolate_metrics_and_chat(client, db, owner, client_a, cli
     paths = []
     period = {"as_of": str(AS_OF)}
     for i, site in enumerate((client_a, client_b, _make_client(db, tier, "Outside"))):
+        configure_pilot(db, site)
         _google(db, site)
+        _both_periods(db, site)
+        _traffic(db, site, AS_OF, OrganicChannel.PAID_SEARCH, (i + 1) * 5, i + 1)
         db.flush()
         db.query(FactGscDaily).filter_by(client_id=site.id, clicks=1).update({"clicks": i + 1})
         db.commit()
@@ -203,7 +212,7 @@ def test_three_folders_isolate_metrics_and_chat(client, db, owner, client_a, cli
         paths.append(path)
         assert client.post(path + "/activate", headers=owner).status_code == 200
         revision = client.get(path, params=period, headers=owner).json()["revision"]
-        payload = dict(period, revision=revision, confirmed=["google"])
+        payload = dict(period, revision=revision, confirmed=["google", "ga4", "events"])
         assert client.post(path + "/check", json=payload, headers=owner).status_code == 200
         reply = client.post(path + "/chat", json=dict(period, question="Google clicks"), headers=owner)
         assert reply.status_code == 200
@@ -211,6 +220,17 @@ def test_three_folders_isolate_metrics_and_chat(client, db, owner, client_a, cli
         data = client.get(paths[i], params=period, headers=owner).json()
         expected = 28 * (i + 1)
         assert data["report"]["metrics"]["clicks"]["value"] == expected
+        metrics = data["report"]["metrics"]
+        visits, leads = 280 + 5 * (i + 1), 28 + i + 1
+        assert metrics["visits"]["value"] == visits
+        assert metrics["leads"]["value"] == leads
+        assert metrics["paid_leads"]["value"] == i + 1
+        rate = round(100 * leads / visits, 2)
+        assert metrics["lead_rate"]["value"] == rate
+        assert f"Lead rate · {rate}%" in data["history"][0]["answer"]
+        answer = data["history"][0]["answer"]
+        assert f"Visits · {visits} vs" in answer and f"Leads · {leads} vs" in answer
+        assert f"Paid leads · {i + 1} vs" in answer
         assert len(data["history"]) == 1
         assert f"clicks · {expected} vs {expected}" in data["history"][0]["answer"].lower()
 

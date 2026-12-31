@@ -47,6 +47,10 @@ def _job(db, site, start, end, *, seq=0, events=None, property_id=PROPERTY,
 
 @pytest.fixture
 def pilot_site(db, client_a):
+    return configure_pilot(db, client_a)
+
+
+def configure_pilot(db, client_a):
     client_a.business_model = "lead_gen"
     integration = db.query(Integration).filter_by(client_id=client_a.id, provider=IntegrationProvider.GA4).one()
     integration.external_property_id = PROPERTY
