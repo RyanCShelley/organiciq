@@ -79,6 +79,8 @@ class Settings(BaseSettings):
     llm_model_anthropic: str = ""
     #: What questions asked of one client's data may cost in a calendar month (Ask the data). Past it, questions are refused until next month.
     ask_monthly_cap_usd: float = 20.0
+    workspace_owner_id: str = ""
+    workspace_multiple_clients: bool = False
     # Daily refresh for mapped client integrations (UTC hour, overlapping lookback window).
     daily_sync_enabled: bool = True
     daily_sync_hour_utc: int = 11  # ~07:00 America/New_York (EST)

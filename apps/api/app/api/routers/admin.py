@@ -163,6 +163,8 @@ def replace_lead_exclusions(
     db.query(LeadExclusion).filter(LeadExclusion.client_id == client.id).delete(synchronize_session=False)
     for data in cleaned:
         db.add(LeadExclusion(client_id=client.id, **data))
+    from app.services.workspace_remeasure import protect_legacy_change
+    protect_legacy_change(db, client, before)
     db.commit()
     # A rule that removes an event outright changes what GA4 is asked: re-pull the history to match.
     # Page, source and date rules apply when rates are read and need no re-pull.
@@ -337,6 +339,8 @@ def replace_conversion_definitions(
         for entry in cleaned
     ]
     db.add_all(rows)
+    from app.services.workspace_remeasure import protect_legacy_change
+    protect_legacy_change(db, client, before)
     db.commit()
     lead_remeasure.queue_if_changed(db, client, before, "Lead events changed")
     for row in rows:

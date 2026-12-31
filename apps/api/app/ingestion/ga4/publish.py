@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+from collections import Counter
 from collections.abc import Sequence
 from decimal import Decimal
 from typing import Any
@@ -61,7 +63,22 @@ def _rules(db: Session) -> list[ChannelRule]:
 
 def publish_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
     rules = _rules(db)
-    client = db.query(Client).filter(Client.id == job.client_id).one()
+    client_query = db.query(Client).filter(Client.id == job.client_id)
+    approved = (job.params_json or {}).get("workspace_remeasure")
+    if approved is not None:
+        from app.services.workspace_remeasure import approved_scope_matches
+
+        # Hold the client and property rows while replacing facts. Fetching can take
+        # long enough for the owner to reconnect the property or change its scope.
+        client = client_query.populate_existing().with_for_update(key_share=True).one()
+        manifest = (job.params_json or {}).get("ga4_extract") or {}
+        expected = {key: approved[key] for key in ("property", "path_prefix", "timezone", "start", "end")}
+        expected["lead_events"] = approved["events"]
+        if (any(key not in manifest or manifest[key] != value for key, value in expected.items())
+                or not approved_scope_matches(db, job, lock_connection=True)):
+            raise ValueError("The approved GA4 property, lead events or dates changed before saving")
+    else:
+        client = client_query.one()
     domain = client.domain
     # A client scoped to a folder shares its GA4 property with the parent
     # brand, so rows outside that folder are someone else's traffic.
@@ -84,7 +101,7 @@ def publish_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
         pulled before the channel group was requested."""
         key = (source, medium, group)
         if key not in channel_by_pair:
-            channel_by_pair[key] = classify_channel(source, medium, rules, default_channel_group=group)
+            channel_by_pair[key] = classify_channel(source, medium, rules, default_channel_group=group, paid_first=True)
         return channel_by_pair[key]
 
     traffic_payloads: list[dict[str, Any]] = []
@@ -177,12 +194,15 @@ def publish_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
             channel_of(row.session_source, row.session_medium, row.session_default_channel_group),
             row.session_source or "", row.session_medium or "")
         lead_by_grain[key] = lead_by_grain.get(key, Decimal(0)) + (row.sessions or Decimal(0))
+    mismatches = Counter()
     for payload in traffic_payloads:
         if not manifest_lead_events:
             payload["lead_sessions"] = None
             continue
         # Separate GA4 reports can disagree by a visit; a row never has more visits with a lead than visits.
-        leads = lead_by_grain.get(tuple(payload[c] for c in TRAFFIC_GRAIN), Decimal(0))
+        leads = lead_by_grain.pop(tuple(payload[c] for c in TRAFFIC_GRAIN), Decimal(0))
+        if not 0 <= leads <= payload["sessions"]:
+            mismatches[str(payload["date"])] += 1
         payload["lead_sessions"] = min(leads, payload["sessions"])
     event_payloads = _merge_on_grain(event_payloads, EVENT_GRAIN, ("event_count",))
 
@@ -198,6 +218,8 @@ def publish_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
         and manifest.get("traffic_rows") == traffic_count
         and manifest.get("event_rows") == event_count
         and (manifest.get("lead_rows") or 0) == lead_count)
+    if approved is not None and not replace_window:
+        raise ValueError("The approved GA4 history pull was incomplete")
     for model, payloads, grain in ((FactGa4Traffic, traffic_payloads, TRAFFIC_GRAIN),
                                     (FactGa4Event, event_payloads, EVENT_GRAIN)):
         if replace_window:
@@ -239,6 +261,24 @@ def publish_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
         db.execute(event_stmt, batch)
 
     from app.ingestion.ga4.publish_native import publish_native_channels
+    # Keep the proof in the same transaction as the facts. An unmatched
+    # numerator or a capped count must not look like verified lead coverage.
+    if manifest:
+        mismatches.update(str(key[1]) for key in lead_by_grain)
+        if mismatches:
+            logging.getLogger(__name__).warning(
+                "GA4 job %s has %d unmatched or capped lead rows across %d days",
+                job.id, sum(mismatches.values()), len(mismatches),
+            )
+        job.params_json = {**job.params_json, "ga4_extract": {
+            **manifest,
+            "lead_mismatches": dict(mismatches),
+            "traffic_dates": sorted({str(row["date"]) for row in traffic_payloads}),
+            "lead_channel_version": "paid-first-v1",
+            "lead_sessions_verified": (replace_window and bool(manifest_lead_events)
+                                       and manifest.get("timezone") == client.timezone
+                                       and manifest.get("path_prefix") == scope),
+        }}
     native_traffic, native_events = publish_native_channels(db, job, client, rules)
     db.commit()
     return len(traffic_payloads) + native_traffic, len(event_payloads) + native_events

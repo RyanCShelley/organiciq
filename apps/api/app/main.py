@@ -4,9 +4,10 @@ import threading
 import time
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.routers import workspace
 from app.api.routers import admin, auth, clients, decisions, integrations, jobs, oauth_google, seranking, v2_admin, v2_ads, v2_annotations, v2_ask, v2_bi, v2_connections, v2_consulting, v2_content, v2_conversions, v2_ctr, v2_engine, v2_focus, v2_inlinks, v2_llm, v2_optimizer, v2_overview, v2_review, v2_schema, v2_search_visibility, v2_site_health, v2_tasks, v2_watchlist
 from app.core.settings import get_settings
 
@@ -79,29 +80,32 @@ async def time_requests(request: Request, call_next):
     return response
 
 
-def _migration_state() -> tuple[str, str | None]:
-    """Whether this boot's migrations applied, and why not.
+def _read_migration_state() -> str:
+    boot_state = os.environ.get("MIGRATION_BOOT_STATE")
+    if boot_state in {"failed", "unknown"}:
+        return boot_state
 
-    start-api.sh no longer exits when a migration fails, so the failure has to
-    be visible somewhere other than a boot log. It is reported here rather than
-    by failing the healthcheck, because a failing healthcheck restarts the
-    service — which is the outage this exists to avoid.
-    """
     state_file = os.environ.get("MIGRATION_STATE_FILE")
     if not state_file:
-        return "unknown", None
+        return "unknown"
     try:
         state = Path(state_file).read_text(encoding="utf-8").strip()
-    except OSError:
-        return "unknown", None
+    except (OSError, UnicodeError):
+        return "unknown"
+    return state if state in {"ok", "failed"} else "unknown"
+
+
+def _migration_state() -> tuple[str, str | None]:
+    """Include Alembic diagnostics for the liveness log on migration failure."""
+    state = _read_migration_state()
     if state != "failed":
-        return state or "unknown", None
+        return state, None
     log = os.environ.get("MIGRATION_LOG")
     detail = None
     if log:
         try:
             detail = Path(log).read_text(encoding="utf-8").strip().splitlines()[-1]
-        except (OSError, IndexError):
+        except (OSError, UnicodeError, IndexError):
             detail = None
     return "failed", detail
 
@@ -115,6 +119,19 @@ def health() -> dict[str, str]:
         # route is unauthenticated. It is in the log above.
         return {"status": "degraded", "migrations": "failed"}
     return {"status": "ok", "migrations": state}
+
+
+@app.get("/ready")
+def ready(response: Response) -> dict[str, str]:
+    # The launcher attests to this boot's migration. A file left by a previous
+    # process cannot make an API started directly with Uvicorn ready.
+    state = "unknown"
+    if os.environ.get("MIGRATION_BOOT_STATE") in {"ok", "failed"}:
+        state = _read_migration_state()
+    if state != "ok":
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        return {"status": "not_ready", "migrations": state}
+    return {"status": "ready", "migrations": "ok"}
 
 
 app.include_router(auth.router)
@@ -147,3 +164,4 @@ app.include_router(v2_search_visibility.router)
 app.include_router(v2_site_health.router)
 app.include_router(v2_tasks.router)
 app.include_router(v2_overview.router)
+app.include_router(workspace.router)

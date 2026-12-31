@@ -165,9 +165,16 @@ def test_a_topic_opens_to_its_searches_gets_a_brief_and_goes_on_the_calendar(cli
     assert client.get("/v2/content/topics/detail", params={"label": "Schema audits"}, headers=hd).json()["calendar"] == "idea"
 
 
-def test_a_split_search_opens_to_each_pages_months_and_who_took_whose_place(client, db, client_a, admin_user):
+def test_a_split_search_opens_to_each_pages_months_and_who_took_whose_place(client, db, client_a, admin_user, monkeypatch):
     from tests.test_content import gsc
 
+    class ReportDate(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 11, 1)
+
+    # The split-search lookback is relative to today, even for a historical calendar.
+    monkeypatch.setattr("app.services.content_refresh.date", ReportDate)
     seed_refresh(db, client_a)
     gsc(db, client_a, date(2026, 9, 10), "shared search", STEADY, 300, 12, 5.0)   # September: the steady page led
     gsc(db, client_a, date(2026, 9, 10), "shared search", OLD, 100, 2, 7.0)

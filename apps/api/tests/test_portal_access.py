@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from fastapi.routing import APIRoute
+
 
 from app.main import app
 from app.models.client import Client, ClientGroup
@@ -15,7 +15,7 @@ from tests.conftest import auth_header, client_header
 #: Routes that are meant to be reachable without staff rights: health, the sign-in hand-off (guarded by a shared secret), the OAuth return (guarded by a
 #: state token), and the portal itself (guarded by its own access rule, tested below).
 OPEN = {
-    ("GET", "/health"), ("POST", "/auth/upsert"), ("GET", "/oauth/google/callback"),
+    ("GET", "/health"), ("GET", "/ready"), ("POST", "/auth/upsert"), ("GET", "/oauth/google/callback"),
     ("GET", "/v2/consulting/clients"), ("GET", "/v2/consulting/portal"), ("GET", "/v2/consulting/portal/overview"), ("GET", "/v2/consulting/portal/report"), ("GET", "/v2/consulting/portal/reports"), ("GET", "/v2/consulting/portal/recommendations"),
     ("GET", "/v2/consulting/portal/recommendations/{rec_id}"), ("POST", "/v2/consulting/portal/recommendations/{rec_id}/progress"),
 }
@@ -42,12 +42,13 @@ def consult(db, client: Client, group: str | None = None) -> Client:
 
 
 def internal_routes():
-    for route in app.routes:
-        if not isinstance(route, APIRoute):
-            continue
-        for method in sorted(route.methods - {"HEAD", "OPTIONS"}):
-            if (method, route.path) not in OPEN:
-                yield method, route.path
+    # Included routers can be lazy wrappers. Check all documented operations.
+    paths = app.openapi()["paths"]
+    assert "/v2/ask" in paths
+    for path, operations in paths.items():
+        for method in operations:
+            if method in {"get", "post", "put", "patch", "delete"} and (method.upper(), path) not in OPEN:
+                yield method.upper(), path
 
 
 @pytest.mark.parametrize("method,path", list(internal_routes()))

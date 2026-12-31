@@ -71,6 +71,12 @@ def _params(reason: str) -> dict[str, Any]:
     return {FLAG: True, "reason": reason, "requested_at": datetime.now(timezone.utc).isoformat()}
 
 
+def requires_workspace_approval(db: Session, client_id) -> bool:
+    from app.models.workspace import WorkspaceClient
+
+    return db.query(WorkspaceClient.client_id).filter_by(client_id=client_id).first() is not None
+
+
 def queue(db: Session, client, reason: str) -> dict[str, Any]:
     """Queue the re-pull. Call after the change is committed. Returns what happened, for the response.
 
@@ -78,6 +84,8 @@ def queue(db: Session, client, reason: str) -> dict[str, Any]:
     started, so it will measure with the new events). If one is running, the worker queues the
     re-pull when it ends (see after_job).
     """
+    if requires_workspace_approval(db, client.id):
+        return {"status": "approval_required"}
     span = window(db, client.id)
     if span is None:
         return {"status": "nothing_stored"}
@@ -94,6 +102,9 @@ def queue(db: Session, client, reason: str) -> dict[str, Any]:
         .first()
     )
     if active is not None and active.status == SyncJobStatus.QUEUED:
+        if (active.params_json or {}).get("workspace_remeasure"):
+            db.rollback()
+            return {"status": "approval_required"}
         active.start_date = min(active.start_date, start)
         active.end_date = max(active.end_date, end)
         active.params_json = {**(active.params_json or {}), **_params(reason)}
@@ -127,13 +138,17 @@ def _measured_other_events(db: Session, client) -> bool:
     return measured != events_to_measure(db, client)
 
 
-def _newest_remeasure_failed(db: Session, client_id) -> bool:
-    job = (
+def _newest_remeasure(db: Session, client_id) -> SyncJob | None:
+    return (
         db.query(SyncJob)
         .filter(SyncJob.client_id == client_id, SyncJob.source == SOURCE, SyncJob.params_json[FLAG].astext == "true")
         .order_by(SyncJob.created_at.desc())
         .first()
     )
+
+
+def _newest_remeasure_failed(db: Session, client_id) -> bool:
+    job = _newest_remeasure(db, client_id)
     return job is not None and job.status == SyncJobStatus.FAILED
 
 
@@ -169,6 +184,8 @@ def after_job(db: Session, job_id) -> dict[str, Any] | None:
     job = db.get(SyncJob, job_id)
     if job is None or job.source != SOURCE or job.status in ACTIVE_JOB_STATUSES:
         return None
+    if (job.params_json or {}).get("workspace_remeasure"):
+        return None
     manifest = (job.params_json or {}).get("ga4_extract") or {}
     if "lead_events" not in manifest:
         return None
@@ -185,7 +202,11 @@ def due(db: Session, client) -> bool:
     purpose: right after a deploy that could start full-history re-pulls for clients whose events changed
     before this existed, and history re-pulls for other clients wait for a go-ahead. A mismatch from a
     change during a running pull is queued by after_job when that pull ends."""
-    return _newest_remeasure_failed(db, client.id)
+    if requires_workspace_approval(db, client.id):
+        return False
+    job = _newest_remeasure(db, client.id)
+    return (job is not None and job.status == SyncJobStatus.FAILED
+            and not (job.params_json or {}).get("workspace_remeasure"))
 
 
 def queue_if_changed(db: Session, client, before: list[str], reason: str) -> dict[str, Any] | None:

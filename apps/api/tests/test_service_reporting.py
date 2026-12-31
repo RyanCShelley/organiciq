@@ -40,6 +40,8 @@ def native(owner, channel, sessions, events, source, google):
 def test_identifiable_ai_keeps_its_category_over_google(google):
     rules=[ChannelRule(priority=1,active=True,channel=C.AI_REFERRAL,match_host_contains='chatgpt')]
     assert classify_channel('chatgpt.com','referral',rules,google) == C.AI_REFERRAL
+    if google == 'Paid Search':
+        assert classify_channel('chatgpt.com','referral',rules,google,paid_first=True) == C.PAID_SEARCH
     assert classify_channel('(direct)','(none)',rules,'Direct') == C.DIRECT_UNATTRIBUTED
 
 
@@ -102,6 +104,7 @@ def test_native_publication_is_idempotent_and_does_not_replace_baseline_extract(
     db.add_all(native(client_b,C.CROSS_NETWORK,7,1,'google','Cross-network'))
     db.flush()
     publish_ga4(db,j);publish_ga4(db,j)
+    assert j.params_json['ga4_extract']['native_mapping_version'].startswith('ga4-native-v1:')
     assert db.query(FactGa4Traffic).filter_by(client_id=client_a.id).one().sessions==100
     rows=db.query(Native).filter_by(client_id=client_a.id).all()
     assert len(rows)==2 and sum(r.sessions for r in rows)==101

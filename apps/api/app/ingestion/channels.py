@@ -8,13 +8,10 @@ def classify_channel(
     medium: str | None,
     rules: list[ChannelRule],
     default_channel_group: str | None = None,
+    *, paid_first: bool = False,
 ) -> OrganicChannel:
     src = (source or "").strip().lower()
     med = (medium or "").strip().lower()
-
-    # Direct / Unattributed is never auto-classified as Organic.
-    if src in {"(direct)", "direct"} and med in {"(none)", "none", ""}:
-        return OrganicChannel.DIRECT_UNATTRIBUTED
 
     ordered = sorted(rules, key=lambda r: r.priority)
     native = (default_channel_group or "").strip().lower()
@@ -36,6 +33,21 @@ def classify_channel(
         "organic video": OrganicChannel.SOCIAL,
         "email": OrganicChannel.EMAIL,
     }
+    # Paid traffic stays out of the lead headline even on an AI referrer.
+    paid_channels = {
+        OrganicChannel.PAID_SEARCH, OrganicChannel.PAID_SOCIAL, OrganicChannel.DISPLAY,
+        OrganicChannel.CROSS_NETWORK, OrganicChannel.OTHER_PAID,
+    }
+    if paid_first and google_channels.get(native) in paid_channels:
+        return google_channels[native]
+    # NULL predates channel-group collection. New extracts store even an empty group as a string.
+    if (paid_first and default_channel_group is not None and native in {"", "unassigned", "(not set)"}
+            and med in {"cpc", "ppc", "paidsearch"}):
+        matched = classify_channel(source, medium, [r for r in ordered if r.channel in paid_channels])
+        return matched if matched in paid_channels else OrganicChannel.OTHER_PAID
+    if src in {"(direct)", "direct"} and med in {"(none)", "none", ""}:
+        return OrganicChannel.DIRECT_UNATTRIBUTED
+
     # Preserve the legacy ChatGPT app host as an explicit AI source when a
     # native report is available; the provider domain is not the app referrer.
     if native and src in {"chat.openai.com", "chat.openai.com/"}:
