@@ -84,7 +84,7 @@ def publish_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
         pulled before the channel group was requested."""
         key = (source, medium, group)
         if key not in channel_by_pair:
-            channel_by_pair[key] = classify_channel(source, medium, rules, default_channel_group=group)
+            channel_by_pair[key] = classify_channel(source, medium, rules, default_channel_group=group, paid_first=True)
         return channel_by_pair[key]
 
     traffic_payloads: list[dict[str, Any]] = []

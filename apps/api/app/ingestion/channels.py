@@ -8,6 +8,7 @@ def classify_channel(
     medium: str | None,
     rules: list[ChannelRule],
     default_channel_group: str | None = None,
+    *, paid_first: bool = False,
 ) -> OrganicChannel:
     src = (source or "").strip().lower()
     med = (medium or "").strip().lower()
@@ -33,7 +34,7 @@ def classify_channel(
         "email": OrganicChannel.EMAIL,
     }
     # Paid traffic stays out of the lead headline even on an AI referrer.
-    if google_channels.get(native) in {
+    if paid_first and google_channels.get(native) in {
         OrganicChannel.PAID_SEARCH, OrganicChannel.PAID_SOCIAL, OrganicChannel.DISPLAY,
         OrganicChannel.CROSS_NETWORK, OrganicChannel.OTHER_PAID,
     }:

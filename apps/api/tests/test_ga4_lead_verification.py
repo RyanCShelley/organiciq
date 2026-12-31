@@ -11,7 +11,7 @@ from app.models.job import SyncJob
 
 @pytest.mark.parametrize("source", ["chat.openai.com", "(direct)"])
 def test_paid_group_takes_precedence_over_referrer(source):
-    assert classify_channel(source, "(none)", [], "Paid Search") == OrganicChannel.PAID_SEARCH
+    assert classify_channel(source, "(none)", [], "Paid Search", paid_first=True) == OrganicChannel.PAID_SEARCH
 
 
 @pytest.mark.parametrize("page,count,complete,scope,expected", [
