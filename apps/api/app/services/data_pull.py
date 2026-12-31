@@ -146,6 +146,7 @@ def stop_pull(db: Session, client: Any, who: str) -> dict[str, int]:
     """Stop this client's pull. Jobs still waiting are cancelled now; a running one is asked to stop and does at its next
     page, batch or call (within seconds while fetching; after the save, if it is already saving rows)."""
     sources = {item["source"] for item in pull_plan(db, client)}
+    sources.add("google_ads")  # Existing queued pulls must still be stoppable.
     cancelled = asked = 0
     now = datetime.now(timezone.utc)
     for job in db.query(SyncJob).filter(SyncJob.client_id == client.id, SyncJob.source.in_(sources), SyncJob.status.in_(ACTIVE)):

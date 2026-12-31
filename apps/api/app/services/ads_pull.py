@@ -1,6 +1,6 @@
 """Handle explicit and previously queued Google Ads pulls.
 
-The first pull goes back 90 days; after that, 14, because Google restates the last days (conversions arrive late). A pulled window replaces what the
+The first pull goes back 90 days; later pulls catch up with a 14-day overlap, because Google restates the last days (conversions arrive late). A pulled window replaces what the
 tables held for it, and the first real pull also clears the client's demo rows.
 """
 
@@ -122,8 +122,10 @@ def _lsa_daily(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _window(db: Session, client: Client, account_id: str, today: date) -> tuple[date, date]:
-    held = db.query(func.count(AdsDaily.id)).filter(AdsDaily.client_id == client.id, AdsDaily.account_id == account_id, AdsDaily.source == "google_ads").scalar()
-    return today - timedelta(days=REFRESH_DAYS if held else FIRST_PULL_DAYS), today
+    held = db.query(func.max(AdsDaily.date)).filter(AdsDaily.client_id == client.id, AdsDaily.account_id == account_id, AdsDaily.source == "google_ads").scalar()
+    if held is None:
+        return today - timedelta(days=FIRST_PULL_DAYS), today
+    return min(held, today) - timedelta(days=REFRESH_DAYS), today
 
 
 LEADS = (
