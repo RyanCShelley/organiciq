@@ -84,7 +84,7 @@ def test_a_later_pull_reaches_back_two_weeks_and_replaces_the_window(db, ads_cli
     client, _ = ads_client
     ads_pull.pull(db, client, today=TODAY)
     again = ads_pull.pull(db, client, today=TODAY)
-    assert again["from"] == (date(2026, 11, 4) - timedelta(days=14)).isoformat()
+    assert again["from"] == (TODAY - timedelta(days=14)).isoformat()
     assert db.query(AdsDaily).filter(AdsDaily.client_id == client.id).count() == 2, "the same days are not added twice"
 
 
@@ -127,14 +127,14 @@ def test_a_client_can_have_several_accounts_and_an_lsa_account_is_read_by_campai
     assert db.query(AdsDaily).filter(AdsDaily.client_id == client.id, AdsDaily.account_id == "9876543210").count() == 1, "its earlier rows stay when its refresh fails"
 
 
-def test_general_pull_excludes_ads_but_existing_jobs_can_finish(db, ads_client):
+def test_google_ads_is_a_pull_data_source_and_runs_as_a_job(db, ads_client):
     from app.models.job import SyncJob, SyncJobStatus
     from app.schemas import SyncJobCreate
     from app.services import data_pull, jobs
 
     client, _ = ads_client
     plan = {p["source"]: p for p in data_pull.pull_plan(db, client, today=TODAY)}
-    assert "google_ads" not in plan
+    assert plan["google_ads"]["label"] == "Google Ads" and "90 days" in plan["google_ads"]["reach"]
     job = jobs.enqueue_sync_job(db, client.id, SyncJobCreate(source="google_ads", start_date=TODAY, end_date=TODAY))
     done = jobs.process_job(db, db.get(SyncJob, job.id))
     assert done.status == SyncJobStatus.SUCCESSFUL and done.records_written == 2 and "through" in done.error_message
@@ -145,20 +145,27 @@ def test_a_pull_needs_an_account_and_says_so(db, client_a):
         ads_pull.pull(db, client_a, today=TODAY)
 
 
-def test_existing_ads_job_records_a_failure_without_stopping(db, ads_client, monkeypatch):
+def test_the_daily_run_pulls_each_client_on_ads_accelerator_and_records_a_failure_without_stopping(db, ads_client, monkeypatch):
     client, _ = ads_client
-    from app.schemas import SyncJobCreate
-    from app.services import jobs
+    monkeypatch.setattr(ads_pull.get_settings(), "ads_pull_hour_utc", 0)
 
     def refuse(token, customer, query):
         raise google_ads.GoogleAdsError("PERMISSION_DENIED: the account is not linked to the manager account")
 
     monkeypatch.setattr(google_ads, "search", refuse)
-    job = jobs.enqueue_sync_job(db, client.id, SyncJobCreate(source="google_ads", start_date=TODAY, end_date=TODAY))
-    done = jobs.process_job(db, job)
+    assert ads_pull.maybe_pull_ads(db) is True
+    db.refresh(client)
+    from app.models.job import SyncJob
+
+    jobs = db.query(SyncJob).filter(SyncJob.client_id == client.id, SyncJob.source == "google_ads").all()
+    assert len(jobs) == 1, "queued as a job, so it shows in Pull data"
+    from app.services import jobs as job_runner
+
+    done = job_runner.process_job(db, jobs[0])
     assert done.status.value == "failed" and "not linked" in done.error_message
     account = db.query(ClientAdsAccount).filter(ClientAdsAccount.client_id == client.id).one()
     assert "not linked" in account.last_error and account.last_pull_at is None
+    assert ads_pull.maybe_pull_ads(db) is False, "once a day"
 
 
 def test_googles_rest_rows_are_read_and_its_errors_are_put_in_plain_words(monkeypatch):
@@ -299,20 +306,3 @@ def test_one_report_failing_is_named_and_the_others_are_still_kept(db, ads_clien
     assert account.last_error == "What people searched for: DEADLINE_EXCEEDED: the report took too long" and account.last_pull_at is not None
     assert db.query(AdsDaily).filter(AdsDaily.client_id == client.id).count() == 2 and db.query(AdsMarketDaily).filter(AdsMarketDaily.client_id == client.id).count() == 2
     assert [t.term for t in db.query(AdsSearchTerm).filter(AdsSearchTerm.client_id == client.id)] == ["pool leak detection near me"], "the searches from the last good pull are kept, not wiped"
-
-
-def test_manual_pull_catches_up_each_account_and_queued_ads_can_stop(db, ads_client):
-    from app.services.data_pull import stop_pull
-    from app.models.job import SyncJob, SyncJobStatus
-
-    site, _ = ads_client
-    ads_pull.pull(db, site, today=TODAY)
-    later = TODAY + timedelta(days=42)
-    assert ads_pull._window(db, site, "1835262013", later) == (date(2026, 10, 21), later)
-    assert ads_pull._window(db, site, "other", later) == (later - timedelta(days=90), later)
-    job = SyncJob(client_id=site.id, source="google_ads", start_date=TODAY, end_date=later,
-                  status=SyncJobStatus.QUEUED)
-    db.add(job)
-    db.commit()
-    stop_pull(db, site, "test")
-    assert job.status == SyncJobStatus.FAILED

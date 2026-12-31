@@ -3,6 +3,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -24,6 +25,10 @@ RUNNING_JOB_STATUSES = (
     SyncJobStatus.NORMALIZING,
     SyncJobStatus.VALIDATING,
 )
+
+# Serialize GA4 history remeasurements across workers, including legacy retries.
+LEAD_REMEASURE_LOCK = 77548701
+LEAD_REMEASURE_EXECUTION_LOCK = 77548702
 
 # Audit pulls can be large; still fail jobs that clearly hung after a deploy/crash.
 STALE_ACTIVE_JOB_MINUTES = 45
@@ -198,12 +203,22 @@ def claim_next_job(db: Session, lane: str = "main") -> SyncJob | None:
         query = query.filter(SyncJob.source.notin_([src for sources in LANES.values() for src in sources]))
     else:
         query = query.filter(SyncJob.source.in_(LANES[lane]))
+    if lane == "ga4":
+        db.execute(func.pg_advisory_xact_lock(LEAD_REMEASURE_LOCK))
+        remeasure = SyncJob.params_json["lead_remeasure"].astext == "true"
+        running_remeasure = db.query(SyncJob.id).filter(
+            SyncJob.source == "ga4", SyncJob.status.in_(RUNNING_JOB_STATUSES), remeasure,
+        ).first()
+        if running_remeasure or not db.scalar(func.pg_try_advisory_xact_lock(LEAD_REMEASURE_EXECUTION_LOCK)):
+            query = query.filter(remeasure.is_not(True))
     job = (
         query.order_by(SyncJob.created_at.asc())
         .with_for_update(skip_locked=True)
         .first()
     )
     if job is None:
+        if lane == "ga4":
+            db.rollback()
         return None
 
     job.status = SyncJobStatus.FETCHING
@@ -275,7 +290,7 @@ def _job_handlers() -> dict[str, object]:
         "site_crawl": run_site_crawl_job,
         # Bing's query statistics are weekly; scheduled by daily_sync.enqueue_due_bing_syncs.
         "bing_query_stats": run_bing_query_stats_job,
-        # Keep explicit and previously queued jobs processable during retirement.
+        # Google Ads for a client on Ads Accelerator, every account it has; queued daily by ads_pull.maybe_pull_ads and by Pull data.
         "google_ads": run_google_ads_job,
         # Asks the AI platforms the watchlist's paired prompts; monthly, by daily_sync.enqueue_due_llm_runs.
         "llm_visibility": run_llm_visibility_job,
@@ -290,7 +305,12 @@ _running = threading.local()
 _STOP_CHECK_EVERY_SECONDS = 2.0
 
 
-def process_job(db: Session, job: SyncJob) -> SyncJob:
+def _process_job(db: Session, job: SyncJob) -> SyncJob:
+    if job.source == "ga4" and (job.params_json or {}).get("workspace_remeasure"):
+        from app.services.workspace_remeasure import approved_scope_matches
+
+        if not approved_scope_matches(db, job):
+            return mark_job_failed(db, job, "The approved GA4 property, lead events or dates changed")
     handler = _job_handlers().get(job.source)
     if handler is None:
         return mark_job_failed(db, job, f"Unknown source: {job.source}")
@@ -299,6 +319,21 @@ def process_job(db: Session, job: SyncJob) -> SyncJob:
         return handler(db, job)  # type: ignore[operator]
     finally:
         _running.job_id = None
+
+
+def process_job(db: Session, job: SyncJob) -> SyncJob:
+    if job.source != "ga4" or not (job.params_json or {}).get("lead_remeasure"):
+        return _process_job(db, job)
+
+    # A stale-job cleanup can mark a slow pull failed before its worker exits.
+    # Keep a separate transaction open for the execution lock across job commits.
+    with db.get_bind().begin() as lease:
+        if not lease.scalar(func.pg_try_advisory_xact_lock(LEAD_REMEASURE_EXECUTION_LOCK)):
+            job.status = SyncJobStatus.QUEUED
+            job.started_at = None
+            db.commit()
+            return job
+        return _process_job(db, job)
 
 
 def check_stop() -> None:

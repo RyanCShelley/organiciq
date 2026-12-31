@@ -7,19 +7,18 @@ from app.models.config import ConversionDefinition, LeadExclusion, OrganicChanne
 from app.models.ga4 import FactGa4Event, FactGa4Traffic
 from app.models.integration import ConnectionStatus, Integration, IntegrationProvider
 from app.models.job import SyncJob, SyncJobStatus, ValidationStatus
-from app.models.user import User, UserClient, UserRole
-from tests.conftest import auth_header
+from app.services.pilot_lead_measurement import measure_pilot_leads
 
 AS_OF = date(2025, 12, 28)
 CURRENT_START = AS_OF - timedelta(days=27)
 PREVIOUS_END = CURRENT_START - timedelta(days=1)
 PREVIOUS_START = PREVIOUS_END - timedelta(days=27)
-PATH = f"/v2/clients/overview/lead-measurement?as_of={AS_OF}"
 PROPERTY = "1234"
 
 
-def _headers(user, site):
-    return {**auth_header(user.email), "X-OrganicIQ-Client-Id": str(site.id)}
+def _measure(db, site, *, latest=False):
+    end = date(2025, 12, 31) if latest else AS_OF
+    return measure_pilot_leads(db, site, as_of=end, latest=latest).model_dump(mode="json")
 
 
 def _traffic(db, site, day, channel, sessions, leads, source="test-source"):
@@ -69,30 +68,7 @@ def _both_periods(db, site):
     _job(db, site, AS_OF - timedelta(days=11), AS_OF, seq=2)
 
 
-def test_pilot_staff_and_client_scope(client, db, client_a, client_b, admin_user, team_user):
-    viewer = User(email="pilot-viewer@example.com", name="Pilot Viewer", role=UserRole.CLIENT_VIEWER)
-    db.add(viewer)
-    db.flush()
-    db.add(UserClient(user_id=viewer.id, client_id=client_a.id))
-    db.commit()
-
-    assert client.get(PATH).status_code == 401
-    assert client.get(PATH, headers=auth_header(admin_user.email)).status_code == 400
-    assert client.get(PATH, headers=_headers(viewer, client_a)).status_code == 403
-    assert client.get(PATH, headers=_headers(team_user, client_b)).status_code == 403
-    assert client.get(PATH, headers=_headers(team_user, client_a)).status_code == 200
-
-
-def test_pilot_read_uses_completed_days_in_client_timezone(client, client_a, admin_user):
-    today = datetime.now(ZoneInfo(client_a.timezone)).date()
-    path = PATH.split("?")[0]
-    headers = _headers(admin_user, client_a)
-    assert client.get(f"{path}?as_of={today}", headers=headers).status_code == 422
-    response = client.get(path, headers=headers)
-    assert response.json()["current"]["end_date"] == str(today - timedelta(days=1))
-
-
-def test_pilot_measures_sessions_across_all_channels_and_two_periods(client, db, pilot_site, admin_user):
+def test_pilot_measures_sessions_across_all_channels_and_two_periods(db, pilot_site):
     _both_periods(db, pilot_site)
     _traffic(db, pilot_site, AS_OF, OrganicChannel.AI_REFERRAL, 10, 2)
     _traffic(db, pilot_site, AS_OF, OrganicChannel.DIRECT_UNATTRIBUTED, 10, 1)
@@ -107,9 +83,7 @@ def test_pilot_measures_sessions_across_all_channels_and_two_periods(client, db,
     _traffic(db, pilot_site, AS_OF, OrganicChannel.ORGANIC_SEARCH, 20, 2, source="excluded")
     db.commit()
 
-    response = client.get(PATH, headers=_headers(admin_user, pilot_site))
-    assert response.status_code == 200, response.text
-    result = response.json()
+    result = _measure(db, pilot_site)
     assert result["source"] == "ga4"
     assert result["lead_events"] == ["generate_lead"]
     current, previous = result["current"], result["previous"]
@@ -120,6 +94,7 @@ def test_pilot_measures_sessions_across_all_channels_and_two_periods(client, db,
     assert current["organic_search"] == {"sessions": 300, "lead_sessions": 28, "lead_rate_pct": pytest.approx(28/300*100)}
     assert current["ai_referral"] == {"sessions": 10, "lead_sessions": 2, "lead_rate_pct": 20.0}
     assert current["paid"] == {"sessions": 50, "lead_sessions": 10, "lead_rate_pct": 20.0}
+    assert current["all_channels"] == {"sessions": 410, "lead_sessions": 45, "lead_rate_pct": pytest.approx(45/410*100)}
     assert previous["non_paid"] == {"sessions": 140, "lead_sessions": 28, "lead_rate_pct": 20.0}
     assert previous["ai_referral"] == {"sessions": 0, "lead_sessions": 0, "lead_rate_pct": None}
 
@@ -135,7 +110,7 @@ def test_pilot_measures_sessions_across_all_channels_and_two_periods(client, db,
     ("legacy_publish", "unverified_coverage"),
     ("mixed_exclusion", "unsupported_exclusion"),
 ])
-def test_pilot_withholds_unverified_periods(client, db, pilot_site, admin_user, case, expected):
+def test_pilot_withholds_unverified_periods(db, pilot_site, case, expected):
     _both_periods(db, pilot_site)
     if case == "missing_day":
         db.flush()
@@ -160,9 +135,7 @@ def test_pilot_withholds_unverified_periods(client, db, pilot_site, admin_user, 
                              reason="An event-specific exclusion"))
     db.commit()
 
-    response = client.get(PATH, headers=_headers(admin_user, pilot_site))
-    assert response.status_code == 200, response.text
-    result = response.json()
+    result = _measure(db, pilot_site)
     assert result["current"]["status"] == "measured"
     assert result["previous"]["status"] == expected
     assert all(result["previous"][key] is None for key in ("non_paid", "organic_search", "ai_referral", "paid"))
@@ -175,7 +148,7 @@ def test_pilot_withholds_unverified_periods(client, db, pilot_site, admin_user, 
     ("disconnected", "unverified_coverage"),
     ("remeasuring", "remeasuring"),
 ])
-def test_pilot_withholds_ineligible_clients(client, db, pilot_site, admin_user, case, expected):
+def test_pilot_withholds_ineligible_clients(db, pilot_site, case, expected):
     if case == "both":
         pilot_site.business_model = "both"
     elif case == "purchase":
@@ -191,13 +164,15 @@ def test_pilot_withholds_ineligible_clients(client, db, pilot_site, admin_user, 
                        status=SyncJobStatus.QUEUED, params_json={"lead_remeasure": True}))
     db.commit()
 
-    response = client.get(PATH, headers=_headers(admin_user, pilot_site))
-    assert response.status_code == 200, response.text
-    for period in (response.json()["current"], response.json()["previous"]):
+    _both_periods(db, pilot_site)
+    db.commit()
+    result = _measure(db, pilot_site)
+    for period in (result["current"], result["previous"]):
         assert period["status"] == expected
-        assert period["non_paid"] is None
+        assert period["all_channels"] is None
+        assert (period["visits"] is None) == (case == "disconnected")
 
-def test_explicit_empty_day_and_late_default(client, db, pilot_site, admin_user):
+def test_explicit_empty_day_and_late_default(db, pilot_site):
     _both_periods(db, pilot_site)
     db.flush()
     job = db.query(SyncJob).filter_by(client_id=pilot_site.id, source="ga4", end_date=AS_OF).one()
@@ -206,7 +181,7 @@ def test_explicit_empty_day_and_late_default(client, db, pilot_site, admin_user)
     job.params_json = {"ga4_extract": manifest}
     db.query(FactGa4Traffic).filter_by(client_id=pilot_site.id, date=AS_OF).delete()
     db.commit()
-    result = client.get(PATH.split("?")[0], headers=_headers(admin_user, pilot_site)).json()
+    result = _measure(db, pilot_site, latest=True)
     assert result["current"]["end_date"] == str(AS_OF)
     assert result["current"]["non_paid"]["sessions"] == 270
     assert result["requested_end"] != str(AS_OF)
@@ -214,7 +189,7 @@ def test_explicit_empty_day_and_late_default(client, db, pilot_site, admin_user)
 
 
 @pytest.mark.parametrize("case", ["early", "mismatch"])
-def test_rejects_only_the_affected_period(client, db, pilot_site, admin_user, case):
+def test_rejects_only_the_affected_period(db, pilot_site, case):
     _both_periods(db, pilot_site)
     _job(db, pilot_site, PREVIOUS_START, AS_OF, seq=10)
     db.flush()
@@ -225,14 +200,8 @@ def test_rejects_only_the_affected_period(client, db, pilot_site, admin_user, ca
     else:
         job.params_json = {"ga4_extract": {**job.params_json["ga4_extract"], "lead_mismatches": {str(AS_OF): 1}}}
     db.commit()
-    result = client.get(PATH, headers=_headers(admin_user, pilot_site)).json()
+    result = _measure(db, pilot_site)
     assert result["current"]["status"] == ("lead_mismatch" if case == "mismatch" else "unverified_coverage")
     assert result["previous"]["status"] == "measured"
-    latest = client.get(PATH.split("?")[0], headers=_headers(admin_user, pilot_site)).json()
+    latest = _measure(db, pilot_site, latest=True)
     assert latest["current"]["end_date"] == str(AS_OF - timedelta(days=1))
-
-
-def test_invalid_timezone(client, db, pilot_site, admin_user):
-    pilot_site.timezone = "invalid/zone"
-    db.commit()
-    assert client.get(PATH, headers=_headers(admin_user, pilot_site)).status_code == 422

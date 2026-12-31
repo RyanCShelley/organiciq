@@ -45,6 +45,8 @@ class LeadSessionPeriod(BaseModel):
     start_date: date
     end_date: date
     status: MeasurementStatus
+    visits: int | None = None
+    all_channels: LeadSessionMetrics | None = None
     non_paid: LeadSessionMetrics | None = None
     organic_search: LeadSessionMetrics | None = None
     ai_referral: LeadSessionMetrics | None = None
@@ -110,22 +112,18 @@ def _daily_traffic(db: Session, client_id: UUID, start: date, end: date, zone: s
             .select_from(days).outerjoin(job, true()).outerjoin(daily, days.c.day == daily.c.day).all())
 
 
-def _verified(row, events: list[str], property_id: str, path_prefix: str | None) -> bool:
+def _traffic_verified(row, property_id: str, path_prefix: str | None) -> bool:
     return (
         row.job_status in (SyncJobStatus.SUCCESSFUL, SyncJobStatus.PARTIAL)
         and row.validation_status == ValidationStatus.PASSED
         and row.fact_watermark is not None
         and row.day <= row.fact_watermark
         and row.zone_matches and row.pull_date is not None and row.day < row.pull_date
-        and row.channel_version == "paid-first-v1"
-        and row.mismatch is False
         and row.expected_traffic is (row.channel is not None)
         and row.complete is True
-        and row.lead_sessions_verified is True
         and row.manifest_start == row.start_date.isoformat()
         and row.manifest_end == row.end_date.isoformat()
         and row.property_id == property_id
-        and row.lead_events == events
         and row.path_prefix == path_prefix
     )
 
@@ -137,19 +135,25 @@ def _metrics(rows) -> LeadSessionMetrics:
 
 
 def _period(start: date, end: date, rows, events: list[str], property_id: str, path_prefix: str | None,
-            mixed_exclusions: list[LeadExclusion]) -> LeadSessionPeriod:
+            mixed_exclusions: list[LeadExclusion], lead_status: MeasurementStatus | None) -> LeadSessionPeriod:
     period = {"start_date": start, "end_date": end}
-    if any((rule.date_from is None or rule.date_from <= end) and (rule.date_to is None or rule.date_to >= start)
-           for rule in mixed_exclusions):
-        return LeadSessionPeriod(**period, status="unsupported_exclusion")
     rows = [row for row in rows if start <= row.day <= end]
-    if any(row.mismatch for row in rows):
-        return LeadSessionPeriod(**period, status="lead_mismatch")
     if len({row.day for row in rows}) != WINDOW_DAYS or any(
         row.expected_traffic and row.channel is None for row in rows
     ):
         return LeadSessionPeriod(**period, status="missing_traffic_days")
-    if not all(_verified(row, events, property_id, path_prefix) for row in rows):
+    if not all(_traffic_verified(row, property_id, path_prefix) for row in rows):
+        return LeadSessionPeriod(**period, status="unverified_coverage")
+    period["visits"] = int(sum(row.sessions for row in rows if row.channel is not None))
+    if lead_status is not None:
+        return LeadSessionPeriod(**period, status=lead_status)
+    if any((rule.date_from is None or rule.date_from <= end) and (rule.date_to is None or rule.date_to >= start)
+           for rule in mixed_exclusions):
+        return LeadSessionPeriod(**period, status="unsupported_exclusion")
+    if any(row.mismatch for row in rows):
+        return LeadSessionPeriod(**period, status="lead_mismatch")
+    if not all(row.channel_version == "paid-first-v1" and row.mismatch is False
+               and row.lead_sessions_verified is True and row.lead_events == events for row in rows):
         return LeadSessionPeriod(**period, status="unverified_coverage")
     if any(row.unmeasured for row in rows):
         return LeadSessionPeriod(**period, status="unmeasured_lead_sessions")
@@ -157,6 +161,7 @@ def _period(start: date, end: date, rows, events: list[str], property_id: str, p
     return LeadSessionPeriod(
         **period,
         status="measured",
+        all_channels=_metrics(rows),
         non_paid=_metrics([row for row in rows if row.channel not in PAID_CHANNELS]),
         organic_search=_metrics([row for row in rows if row.channel == OrganicChannel.ORGANIC_SEARCH]),
         ai_referral=_metrics([row for row in rows if row.channel == OrganicChannel.AI_REFERRAL]),
@@ -164,7 +169,8 @@ def _period(start: date, end: date, rows, events: list[str], property_id: str, p
     )
 
 
-def measure_pilot_leads(db: Session, client: Client, *, as_of: date, latest: bool = False) -> PilotLeadMeasurement:
+def measure_pilot_leads(db: Session, client: Client, *, as_of: date, latest: bool = False,
+                        leads_verified: bool = True) -> PilotLeadMeasurement:
     current_end = as_of
     current_start = current_end - timedelta(days=WINDOW_DAYS - 1)
     previous_end = current_start - timedelta(days=1)
@@ -172,7 +178,6 @@ def measure_pilot_leads(db: Session, client: Client, *, as_of: date, latest: boo
     events = lead_remeasure.events_to_measure(db, client) if client.business_model == "lead_gen" else []
 
     status: MeasurementStatus | None = None
-    property_id = None
     if client.business_model != "lead_gen":
         status = "unsupported_business_model"
     elif {"purchase", "in_app_purchase", "ecommerce_purchase"}.intersection(events):
@@ -181,13 +186,13 @@ def measure_pilot_leads(db: Session, client: Client, *, as_of: date, latest: boo
         status = "no_lead_events"
     elif lead_remeasure.in_progress(db, client):
         status = "remeasuring"
-    else:
-        property_id = db.query(Integration.external_property_id).filter(
-            Integration.client_id == client.id, Integration.provider == IntegrationProvider.GA4,
-            Integration.connection_status == ConnectionStatus.CONNECTED,
-        ).scalar()
-
-    if status is not None or not property_id:
+    elif not leads_verified:
+        status = "unverified_coverage"
+    property_id = db.query(Integration.external_property_id).filter(
+        Integration.client_id == client.id, Integration.provider == IntegrationProvider.GA4,
+        Integration.connection_status == ConnectionStatus.CONNECTED,
+    ).scalar()
+    if not property_id:
         status = status or "unverified_coverage"
         return PilotLeadMeasurement(
             client_id=client.id, requested_end=as_of,
@@ -214,7 +219,7 @@ def measure_pilot_leads(db: Session, client: Client, *, as_of: date, latest: boo
     for offset in range(WINDOW_DAYS + 1 if latest else 1):
         end = current_end - timedelta(days=offset)
         start = end - timedelta(days=WINDOW_DAYS - 1)
-        candidate = _period(start, end, rows, events, property_id, path_prefix, mixed_exclusions)
+        candidate = _period(start, end, rows, events, property_id, path_prefix, mixed_exclusions, status)
         if offset == 0:
             first_status = candidate.status
         if offset == 0 or candidate.status == "measured":
@@ -228,5 +233,5 @@ def measure_pilot_leads(db: Session, client: Client, *, as_of: date, latest: boo
         fallback_reason=("unverified_coverage" if current_end < as_of else first_status) if current.end_date < as_of else None,
         lead_events=events,
         current=current,
-        previous=_period(previous_start, previous_end, rows, events, property_id, path_prefix, mixed_exclusions),
+        previous=_period(previous_start, previous_end, rows, events, property_id, path_prefix, mixed_exclusions, status),
     )

@@ -93,12 +93,20 @@ def _validate_report_rows(rows: list[dict], *, dimensions: int, metrics: int) ->
 
 def fetch_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
     integration = _load_ga4_integration(db, job.client_id)
-    token = access_token_for_client(db, job.client_id)
     property_id = integration.external_property_id or ""
 
     from app.models.client import Client
     client = db.get(Client, job.client_id)
+    property_timezone = client.timezone if client else None
     scope = normalize_path_prefix(client.path_prefix if client else None)
+    lead_events = lead_events_to_measure(db, client) if client is not None else []
+    approved = (job.params_json or {}).get("workspace_remeasure")
+    if approved is not None and (client is None or approved != dict(
+        events=lead_events, property=property_id, domain=client.domain, timezone=client.timezone,
+        path_prefix=scope, start=job.start_date.isoformat(), end=job.end_date.isoformat(),
+    )):
+        raise ValueError("The approved GA4 property, lead events or dates changed")
+    token = access_token_for_client(db, job.client_id)
     dimension_filter = (
         {
             "filter": {
@@ -138,7 +146,6 @@ def fetch_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
 
     # Visits with at least one lead event, one filtered sessions report so GA4 counts a visit once however many
     # leads it produced. Stored beside visits (facts_ga4_traffic.lead_sessions): every lead rate divides the two.
-    lead_events = lead_events_to_measure(db, client) if client is not None else []
     lead_rows: list = []
     if lead_events:
         selected = {"filter": {"fieldName": "eventName", "inListFilter": {"values": lead_events, "caseSensitive": True}}}
@@ -218,7 +225,7 @@ def fetch_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
         for row in native_events])
     job.params_json = {**(job.params_json or {}), "ga4_extract": {
         "complete": complete, "start": job.start_date.isoformat(), "end": job.end_date.isoformat(),
-        "timezone": client.timezone if client else None,
+        "timezone": property_timezone,
         "property": property_id, "path_prefix": scope, "native_complete": native_enabled, "native_traffic_rows": len(native_traffic),
         "native_event_rows": len(native_events), "native_traffic_pages": getattr(native_traffic, "pages", []),
         "native_event_pages": getattr(native_events, "pages", []), "traffic_rows": len(traffic_rows), "event_rows": len(event_rows),

@@ -4,7 +4,7 @@ import pytest
 
 from app.ingestion.channels import classify_channel
 from app.ingestion.ga4.publish import publish_ga4
-from app.models.config import OrganicChannel
+from app.models.config import ChannelRule, OrganicChannel
 from app.models.ga4 import StagingGa4Traffic
 from app.models.job import SyncJob
 
@@ -47,3 +47,11 @@ def test_publication_records_lead_coverage(db, client_a, page, count, complete, 
 
 def test_paid_medium_with_unassigned_group():
     assert classify_channel("bing", "cpc", [], "Unassigned", paid_first=True) == OrganicChannel.OTHER_PAID
+
+
+@pytest.mark.parametrize("group", ["", "Unassigned", "(not set)"])
+def test_paid_fallback_preserves_specific_paid_rules(group):
+    rule = ChannelRule(match_source="google", match_medium="cpc", channel=OrganicChannel.PAID_SEARCH,
+                       priority=1, active=True)
+    assert classify_channel("google", "cpc", [rule], group, paid_first=True) == OrganicChannel.PAID_SEARCH
+    assert classify_channel("bing", "cpc", [rule], group, paid_first=True) == OrganicChannel.OTHER_PAID

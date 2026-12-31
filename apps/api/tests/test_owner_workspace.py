@@ -1,0 +1,124 @@
+from decimal import Decimal
+
+import pytest
+
+from app.core.settings import get_settings
+from app.models.client import ClientGroup
+from app.models.config import OrganicChannel
+from app.models.integration import Integration, IntegrationProvider
+from app.models.job import SyncJob
+from app.models.user import User, UserRole
+from app.models.workspace import WorkspaceTurn
+from app.services import workspace_chat
+from tests.conftest import _make_client, auth_header
+from tests.test_pilot_lead_measurement import AS_OF, PREVIOUS_START, _traffic, _job, pilot_site
+from tests.test_workspace_metrics import _google
+
+BASE = "/v2/workspace"
+
+
+@pytest.fixture
+def owner(admin_user, monkeypatch):
+    monkeypatch.setattr(get_settings(), "workspace_owner_id", str(admin_user.id))
+    monkeypatch.setattr(get_settings(), "workspace_multiple_clients", False)
+    monkeypatch.setattr(get_settings(), "anthropic_api_key", "")
+    return auth_header(admin_user.email)
+
+
+def test_closed_by_default_and_rejects_another_admin(client, db, client_a, admin_user, monkeypatch):
+    assert client.get(BASE).status_code == 401
+    assert client.get(BASE, headers=auth_header(admin_user.email)).status_code == 403
+    other = User(email="other@example.com", name="Other", role=UserRole.SMA_ADMIN)
+    db.add(other)
+    db.commit()
+    monkeypatch.setattr(get_settings(), "workspace_owner_id", str(admin_user.id))
+    path = f"{BASE}/{client_a.id}"
+    for verb, suffix in [("GET", ""), ("GET", "/eligible"), ("POST", f"/{client_a.id}/activate")]:
+        assert client.request(verb, BASE + suffix, headers=auth_header(other.email)).status_code == 403
+    for action in ("check", "preview", "confirm", "chat"):
+        assert client.post(path + "/" + action, headers=auth_header(other.email), json={}).status_code == 403
+
+
+def test_owner_switching_and_inactive_clients(client, db, owner, client_a, client_b, tier, monkeypatch):
+    group = ClientGroup(name="Related", slug="related")
+    db.add(group)
+    db.flush()
+    client_a.group_id = client_b.group_id = group.id
+    sites = [client_a, client_b, _make_client(db, tier, "Third")]
+    assert client.get(BASE, headers=owner).json()["clients"] == []
+    for i, site in enumerate(sites):
+        site.style_notes = f"private-{i}"
+        db.commit()
+        path = f"{BASE}/{site.id}"
+        assert client.get(path, headers=owner).status_code == 404
+        assert client.post(path + "/chat", headers=owner, json={"question":"profile"}).status_code == 404
+        if i == 1:
+            assert client.post(path + "/activate", headers=owner).status_code == 409
+            monkeypatch.setattr(get_settings(), "workspace_multiple_clients", True)
+        for _ in range(2):
+            assert client.post(path + "/activate", headers=owner).json()["id"] == str(site.id)
+        assert len(client.get(BASE, headers=owner).json()["clients"]) == i+1
+        assert client.post(path+"/chat", headers=owner, json={"question": f"profile {i}"}).status_code == 200
+        assert client.post(path+"/chat", headers=owner, json={"question":"profile", "history":[]}).status_code == 422
+    assert client.get(BASE + "/eligible", headers=owner).json() == []
+    for i in (0,1,2,0):
+        res = client.get(f"{BASE}/{sites[i].id}", headers=owner)
+        assert "no-store" in res.headers["cache-control"]
+        assert res.json()["history"][0]["question"] == f"profile {i}"
+        assert len(res.json()["history"]) == 1
+        for other in range(3):
+            assert (f"private-{other}" in res.text) == (other == i)
+    assert db.query(SyncJob).count() == 0
+
+
+def test_shared_numbers_and_changed_property(client, db, owner, pilot_site):
+    site = pilot_site
+    _google(db, site)
+    _job(db, site, PREVIOUS_START, AS_OF)
+    _traffic(db, site, AS_OF, OrganicChannel.PAID_SEARCH, 5, 2)
+    _traffic(db, site, AS_OF, OrganicChannel.ORGANIC_SEARCH, 5, 1)
+    db.flush()
+    job = db.query(SyncJob).filter_by(client_id=site.id).one()
+    job.params_json = {"ga4_extract": {**job.params_json["ga4_extract"], "traffic_dates": [str(AS_OF)]}}
+    db.commit()
+    path = f"{BASE}/{site.id}"
+    client.post(path+"/activate", headers=owner)
+    def folder():
+        return client.get(path, params={"as_of": str(AS_OF)}, headers=owner).json()
+    def ask():
+        return client.post(path+"/chat", json={"question":"Leads and rate?", "as_of":str(AS_OF)},
+                           headers=owner).json()["answer"]
+    assert "not verified" in ask()
+    payload = {"revision":folder()["revision"],"confirmed":["google","ga4","events"]}
+    assert client.post(path+"/check", headers=owner, json=payload).status_code == 200
+    assert client.post(path+"/check", headers=owner, json=payload).status_code == 409
+    metrics = folder()["report"]["metrics"]
+    assert [metrics[k]["value"] for k in ("leads","paid_leads","lead_rate","visits","clicks")] == [3,2,30,10,28]
+    answer = ask()
+    assert "Leads · 3 " in answer and "Paid leads · 2 " in answer and "Lead rate · 30.0%" in answer
+    db.query(Integration).filter_by(client_id=site.id, provider=IntegrationProvider.GA4).update(
+        {"external_property_id":"new-property"})
+    db.commit()
+    assert "Leads · not verified" in ask()
+    assert folder()["report"]["metrics"]["clicks"]["value"] == 28
+
+
+def test_budget_and_no_sends(client, db, owner, client_a, client_b, monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "workspace_multiple_clients", True)
+    monkeypatch.setattr(settings, "ask_monthly_cap_usd", float(workspace_chat.RESERVE))
+    monkeypatch.setattr(settings, "anthropic_api_key", "fake")
+    calls = []
+    def classify(question):
+        calls.append(question)
+        return "profile", workspace_chat.RESERVE
+    monkeypatch.setattr(workspace_chat,"classify",classify)
+    for site in (client_a, client_b):
+        path = f"{BASE}/{site.id}"
+        client.post(path+"/activate",headers=owner)
+        assert "only read" in client.post(path+"/chat",headers=owner,json={"question":"send report"}).json()["answer"]
+        for expected in [200,429]:
+            assert client.post(path+"/chat",headers=owner,json={"question":"what matters?"}).status_code == expected
+    assert len(calls) == 2
+    assert Decimal(str(client.get(BASE,headers=owner).json()["total_usd"])) == 2 * workspace_chat.RESERVE
+    assert db.query(WorkspaceTurn).count() == 4

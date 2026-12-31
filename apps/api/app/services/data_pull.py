@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.models.ads import ClientAdsAccount
 from app.models.client_bing_site import ClientBingSite
 from app.models.integration import Integration
 from app.models.job import SyncJob, SyncJobStatus
@@ -87,6 +88,10 @@ def pull_plan(db: Session, client: Any, today: date | None = None) -> list[dict]
         plan.append({"source": "site_crawl", "start": today, "end": today, "reach": "the site as it is today"})
     if db.query(ClientBingSite).filter(ClientBingSite.client_id == client.id).first() is not None:
         plan.append({"source": "bing_query_stats", "start": today, "end": today, "reach": "everything Bing returns for the site"})
+    if db.query(ClientAdsAccount).filter(ClientAdsAccount.client_id == client.id).first() is not None and (client.service_reporting or {}).get("ad_accelerator"):
+        from app.services.ads_pull import FIRST_PULL_DAYS
+
+        plan.append({"source": "google_ads", "start": today - timedelta(days=FIRST_PULL_DAYS), "end": today, "reach": "up to 90 days of daily data from each Google Ads account"})
     # The competitors named in settings: their rankings are bought once a month per competitor, so pulling again within the
     # month reads nothing new and costs nothing.
     from app.ingestion.dataforseo.competitor_keywords import named_competitors
@@ -146,7 +151,6 @@ def stop_pull(db: Session, client: Any, who: str) -> dict[str, int]:
     """Stop this client's pull. Jobs still waiting are cancelled now; a running one is asked to stop and does at its next
     page, batch or call (within seconds while fetching; after the save, if it is already saving rows)."""
     sources = {item["source"] for item in pull_plan(db, client)}
-    sources.add("google_ads")  # Existing queued pulls must still be stoppable.
     cancelled = asked = 0
     now = datetime.now(timezone.utc)
     for job in db.query(SyncJob).filter(SyncJob.client_id == client.id, SyncJob.source.in_(sources), SyncJob.status.in_(ACTIVE)):

@@ -1,27 +1,34 @@
-"""Handle explicit and previously queued Google Ads pulls.
+"""Pull a client's Google Ads numbers into the Ads tables, and the once-a-day run that does it for every client on Ads Accelerator.
 
-The first pull goes back 90 days; later pulls catch up with a 14-day overlap, because Google restates the last days (conversions arrive late). A pulled window replaces what the
+The first pull goes back 90 days; after that, 14, because Google restates the last days (conversions arrive late). A pulled window replaces what the
 tables held for it, and the first real pull also clears the client's demo rows.
 """
 
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import func
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.core.settings import get_settings
 from app.integrations import google_ads
 from app.models.ads import AdsDaily, AdsLsaLead, AdsMarketDaily, AdsSearchTerm, ClientAdsAccount
 from app.models.client import Client
 from app.models.job import DataWatermark, SyncJob, SyncJobStatus, ValidationStatus
+from app.models.scheduler import SchedulerCheckpoint
+from app.services import ads_report
+
+logger = logging.getLogger("organiciq.ads_pull")
 
 FIRST_PULL_DAYS = 90
 REFRESH_DAYS = 14
+CHECKPOINT = "ads_pull"
 SOURCE = "google_ads"
 DEVICES = {"DESKTOP": "Desktop", "MOBILE": "Mobile", "TABLET": "Tablet", "CONNECTED_TV": "Connected TV", "OTHER": "Other"}
 #: Google's country criterion IDs for the markets most often named. Any other is looked up from Google.
@@ -122,10 +129,8 @@ def _lsa_daily(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _window(db: Session, client: Client, account_id: str, today: date) -> tuple[date, date]:
-    held = db.query(func.max(AdsDaily.date)).filter(AdsDaily.client_id == client.id, AdsDaily.account_id == account_id, AdsDaily.source == "google_ads").scalar()
-    if held is None:
-        return today - timedelta(days=FIRST_PULL_DAYS), today
-    return min(held, today) - timedelta(days=REFRESH_DAYS), today
+    held = db.query(func.count(AdsDaily.id)).filter(AdsDaily.client_id == client.id, AdsDaily.account_id == account_id, AdsDaily.source == "google_ads").scalar()
+    return today - timedelta(days=REFRESH_DAYS if held else FIRST_PULL_DAYS), today
 
 
 LEADS = (
@@ -301,3 +306,45 @@ def run_google_ads_job(db: Session, job: SyncJob) -> SyncJob:
         job.completed_at = datetime.now(timezone.utc)
         db.commit()
     return job
+
+
+def maybe_pull_ads(db: Session) -> bool:
+    """Once a day, after the morning sync: queue a Google Ads pull for every client on Ads Accelerator with an account chosen.
+
+    It is queued as a job, so it shows in Pull data beside the other sources, and one client failing does not stop the rest.
+    """
+    from app.schemas import SyncJobCreate
+    from app.services.jobs import OverlappingJobError, enqueue_sync_job
+
+    settings = get_settings()
+    now = datetime.now(timezone.utc)
+    if now.hour < settings.ads_pull_hour_utc:
+        return False
+    checkpoint = db.query(SchedulerCheckpoint).filter(SchedulerCheckpoint.name == CHECKPOINT).with_for_update().one_or_none()
+    if checkpoint is None:
+        checkpoint = SchedulerCheckpoint(name=CHECKPOINT, last_run_date=None)
+        db.add(checkpoint)
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            return False
+    today = now.date()
+    if checkpoint.last_run_date == today:
+        db.rollback()
+        return False
+    checkpoint.last_run_date = today
+    checkpoint.updated_at = now
+    db.commit()
+    client_ids = [cid for (cid,) in db.query(ClientAdsAccount.client_id).distinct()]
+    for client in db.query(Client).filter(Client.id.in_(client_ids)).all():
+        if not ads_report.enabled(client):
+            continue
+        try:
+            enqueue_sync_job(db, client.id, SyncJobCreate(source=SOURCE, start_date=today, end_date=today))
+        except OverlappingJobError:
+            db.rollback()
+        except Exception:  # noqa: BLE001 — one client must not stop the rest
+            db.rollback()
+            logger.exception("Could not queue the Google Ads pull for %s", client.slug)
+    return True

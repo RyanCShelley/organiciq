@@ -63,7 +63,22 @@ def _rules(db: Session) -> list[ChannelRule]:
 
 def publish_ga4(db: Session, job: SyncJob) -> tuple[int, int]:
     rules = _rules(db)
-    client = db.query(Client).filter(Client.id == job.client_id).one()
+    client_query = db.query(Client).filter(Client.id == job.client_id)
+    approved = (job.params_json or {}).get("workspace_remeasure")
+    if approved is not None:
+        from app.services.workspace_remeasure import approved_scope_matches
+
+        # Hold the client and property rows while replacing facts. Fetching can take
+        # long enough for the owner to reconnect the property or change its scope.
+        client = client_query.populate_existing().with_for_update().one()
+        manifest = (job.params_json or {}).get("ga4_extract") or {}
+        expected = {key: approved[key] for key in ("property", "path_prefix", "timezone", "start", "end")}
+        expected["lead_events"] = approved["events"]
+        if (any(key not in manifest or manifest[key] != value for key, value in expected.items())
+                or not approved_scope_matches(db, job, lock_connection=True)):
+            raise ValueError("The approved GA4 property, lead events or dates changed before saving")
+    else:
+        client = client_query.one()
     domain = client.domain
     # A client scoped to a folder shares its GA4 property with the parent
     # brand, so rows outside that folder are someone else's traffic.

@@ -34,13 +34,17 @@ def classify_channel(
         "email": OrganicChannel.EMAIL,
     }
     # Paid traffic stays out of the lead headline even on an AI referrer.
-    if paid_first and google_channels.get(native) in {
+    paid_channels = {
         OrganicChannel.PAID_SEARCH, OrganicChannel.PAID_SOCIAL, OrganicChannel.DISPLAY,
         OrganicChannel.CROSS_NETWORK, OrganicChannel.OTHER_PAID,
-    }:
+    }
+    if paid_first and google_channels.get(native) in paid_channels:
         return google_channels[native]
-    if paid_first and native in {"", "unassigned", "(not set)"} and med in {"cpc", "ppc", "paidsearch"}:
-        return OrganicChannel.OTHER_PAID
+    # NULL predates channel-group collection. New extracts store even an empty group as a string.
+    if (paid_first and default_channel_group is not None and native in {"", "unassigned", "(not set)"}
+            and med in {"cpc", "ppc", "paidsearch"}):
+        matched = classify_channel(source, medium, [r for r in ordered if r.channel in paid_channels])
+        return matched if matched in paid_channels else OrganicChannel.OTHER_PAID
     if src in {"(direct)", "direct"} and med in {"(none)", "none", ""}:
         return OrganicChannel.DIRECT_UNATTRIBUTED
 

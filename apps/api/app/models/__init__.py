@@ -51,7 +51,10 @@ from app.models.watch_suggestion import WatchSuggestion
 from app.models.watch_target import WatchTarget
 from app.models.watchlist import WatchlistBucket, WatchlistKeyword
 
+from app.models.workspace import WorkspaceClient, WorkspaceTurn
+
 __all__ = [
+    "WorkspaceClient", "WorkspaceTurn",
     "BaselineVersion",
     "ClientLlmPrompt",
     "ClientLlmSettings",
